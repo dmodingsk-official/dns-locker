@@ -1,0 +1,98 @@
+name: Build and Release DNS Locker
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Run Project Generator
+        run: python3 setup_dns_locker.py
+
+      - name: Read Version Config
+        id: ver
+        run: |
+          VERSION=$(python3 -c 'import json; d=json.load(open("version.json")); print(d["version"])')
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Commit Generated Project (Clean, No Keystore)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          rm -f release.jks dns_locker/android/app/release.jks dns_locker/android/key.properties
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Generate DNS Locker project [skip ci]"
+            git push
+          fi
+
+      - name: Prepare Temporary Build Keystore
+        run: |
+          mkdir -p dns_locker/android/app
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > dns_locker/android/app/release.jks
+            cat << 'EOF' > dns_locker/android/key.properties
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          storeFile=release.jks
+          EOF
+          else
+            PASS="DnsLockerBuild_$(date +%s)"
+            keytool -genkeypair -v \
+              -keystore dns_locker/android/app/release.jks \
+              -alias dnslocker \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$PASS" \
+              -keypass "$PASS" \
+              -dname "CN=DNS Locker, OU=Release, O=App, C=XX"
+            cat << EOF > dns_locker/android/key.properties
+          storePassword=$PASS
+          keyPassword=$PASS
+          keyAlias=dnslocker
+          storeFile=release.jks
+          EOF
+          fi
+
+      - name: Build Signed Release APK
+        working-directory: dns_locker
+        run: flutter build apk --release || (cd android && ./gradlew assembleRelease --stacktrace)
+
+      - name: Remove Temporary Signing Files
+        run: |
+          rm -f dns_locker/android/app/release.jks dns_locker/android/key.properties
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dns-locker-v${{ steps.ver.outputs.version }}
+          path: dns_locker/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: DNS Locker v${{ steps.ver.outputs.version }}
+          files: dns_locker/build/app/outputs/flutter-apk/app-release.apk
