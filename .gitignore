@@ -1,0 +1,5 @@
+*.jks
+*.keystore
+key.properties
+dns_locker/android/app/release.jks
+dns_locker/android/key.properties

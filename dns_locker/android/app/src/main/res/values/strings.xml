@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DNS Locker</string>
+    <string name="acc_desc">Automaticky zatvára nastavenia Súkromného DNS počas aktívneho zámku.</string>
+    <string name="admin_desc">Voliteľná ochrana proti odinštalovaniu aplikácie DNS Locker počas aktívneho časovača.</string>
+</resources>
