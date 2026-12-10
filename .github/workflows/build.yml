@@ -475,4 +475,1606 @@ jobs:
                           texts.add(rawDesc)
                       }
                       for (i in 0 until node.childCount) {
-                          node.getChild(i)?.let {
+                          node.getChild(i)?.let { queue.add(it) }
+                      }
+                  }
+              }
+
+              private fun saveRecentPage(title: String) {
+                  val cleanTitle = title.replace("|", " ").trim()
+                  if (cleanTitle.isEmpty()) return
+                  val prefs = getSharedPreferences("dns_locker_prefs", Context.MODE_PRIVATE)
+                  val raw = prefs.getString("recent_pages_ordered", "") ?: ""
+                  val current = raw.split("|").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                  current.removeAll { it.equals(cleanTitle, ignoreCase = true) }
+                  current.add(0, cleanTitle)
+                  val limited = current.take(4)
+                  prefs.edit().putString("recent_pages_ordered", limited.joinToString("|")).apply()
+              }
+
+              override fun onInterrupt() {}
+          }""")
+
+          zapis(f"{kt}/MainActivity.kt", """package com.dominik.dns_locker
+
+          import android.accessibilityservice.AccessibilityServiceInfo
+          import android.app.AppOpsManager
+          import android.app.admin.DevicePolicyManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.PowerManager
+          import android.os.Process
+          import android.provider.Settings
+          import android.text.TextUtils
+          import android.view.accessibility.AccessibilityManager
+          import androidx.core.content.FileProvider
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          class MainActivity : FlutterActivity() {
+              private val CHANNEL = "com.dominik.dns_locker/native"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+                      val prefs = getSharedPreferences("dns_locker_prefs", Context.MODE_PRIVATE)
+
+                      when (call.method) {
+                          "getSystemDns" -> {
+                              result.success(readSystemDns())
+                          }
+
+                          "getFullState" -> {
+                              val sysDns = readSystemDns()
+                              val defaultBlocked = listOf(
+                                  "Súkromné DNS",
+                                  "Názov hostiteľa poskytovateľa súkromného DNS",
+                                  "Privátna DNS",
+                                  "Meno poskytovateľa Privátnej DNS",
+                                  "Soukromé DNS",
+                                  "Prywatny DNS",
+                                  "Privát DNS",
+                                  "Private DNS"
+                              )
+                              val savedBlocked = prefs.getStringSet("blocked_pages", null)?.toList() ?: defaultBlocked
+                              val rawRecent = prefs.getString("recent_pages_ordered", "") ?: ""
+                              val recentList = rawRecent.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+                              val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                              val admin = ComponentName(this, DeviceAdminReceiverImpl::class.java)
+
+                              val response = HashMap<String, Any>()
+                              response["systemDnsMode"] = sysDns["systemDnsMode"] ?: "opportunistic"
+                              response["systemDnsHost"] = sysDns["systemDnsHost"] ?: ""
+                              response["remainingMs"] = MonotonicTimer.getRemainingMillis(this)
+                              response["blockVpn"] = prefs.getBoolean("block_vpn", false)
+                              response["blockedPages"] = savedBlocked
+                              response["recentPages"] = recentList
+                              response["accOk"] = isAccessibilityEnabled()
+                              response["adminOk"] = dpm.isAdminActive(admin)
+                              response["batteryOk"] = isBatteryOptimizationIgnored()
+                              response["autostartOk"] = isAutostartEnabled()
+                              result.success(response)
+                          }
+
+                          "startLock" -> {
+                              val durationMs = (call.argument<Number>("durationMs"))?.toLong() ?: 0L
+                              val blockedPages = call.argument<List<String>>("blockedPages") ?: emptyList()
+                              val blockVpn = call.argument<Boolean>("blockVpn") ?: false
+
+                              prefs.edit()
+                                  .putStringSet("blocked_pages", blockedPages.toSet())
+                                  .putBoolean("block_vpn", blockVpn)
+                                  .apply()
+
+                              if (durationMs > 0L) {
+                                  MonotonicTimer.startLock(this, durationMs)
+                              }
+                              result.success(true)
+                          }
+
+                          "extendLock" -> {
+                              val extraMillis = (call.argument<Number>("extraMillis"))?.toLong() ?: 0L
+                              val nextRem = MonotonicTimer.extendLock(this, extraMillis)
+                              result.success(nextRem)
+                          }
+
+                          "updateBlockedPages" -> {
+                              if (!MonotonicTimer.isLocked(this)) {
+                                  val blockedPages = call.argument<List<String>>("blockedPages") ?: emptyList()
+                                  prefs.edit().putStringSet("blocked_pages", blockedPages.toSet()).apply()
+                              }
+                              result.success(true)
+                          }
+
+                          "updateBlockVpn" -> {
+                              if (!MonotonicTimer.isLocked(this)) {
+                                  val blockVpn = call.argument<Boolean>("blockVpn") ?: false
+                                  prefs.edit().putBoolean("block_vpn", blockVpn).apply()
+                              }
+                              result.success(true)
+                          }
+
+                          "stiahniAInstalujApk" -> {
+                              val url = call.argument<String>("url") ?: ""
+                              if (url.isEmpty()) {
+                                  result.error("CHYBA_URL", "Chýba odkaz na APK", null)
+                              } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                                  try {
+                                      startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                                          data = Uri.parse("package:$packageName")
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      })
+                                  } catch (_: Exception) {}
+                                  result.error("NEZNAME_ZDROJE", "Povoľ inštaláciu neznámych aplikácií pre DNS Locker.", null)
+                              } else {
+                                  stiahniAInstalujApk(url, result)
+                              }
+                          }
+
+                          "openDnsSettings" -> {
+                              openPrivateDnsSettings()
+                              result.success(true)
+                          }
+
+                          "openAccessibility" -> {
+                              try {
+                                  startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  })
+                              } catch (_: Exception) {
+                                  startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  })
+                              }
+                              result.success(true)
+                          }
+
+                          "openDeviceAdmin" -> {
+                              val admin = ComponentName(this, DeviceAdminReceiverImpl::class.java)
+                              val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                                  putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                                  putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "Voliteľne bráni odinštalovaniu aplikácie počas zámku.")
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              try {
+                                  startActivity(intent)
+                              } catch (_: Exception) {
+                                  startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  })
+                              }
+                              result.success(true)
+                          }
+
+                          "openBattery" -> {
+                              try {
+                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                      val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                          data = Uri.parse("package:$packageName")
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      }
+                                      startActivity(intent)
+                                  }
+                              } catch (_: Exception) {
+                                  try {
+                                      startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      })
+                                  } catch (_: Exception) {}
+                              }
+                              result.success(true)
+                          }
+
+                          "openAutostart" -> {
+                              openXiaomiAutostart()
+                              result.success(true)
+                          }
+
+                          else -> result.notImplemented()
+                      }
+                  }
+              }
+
+              private fun stiahniAInstalujApk(apkUrl: String, result: MethodChannel.Result) {
+                  Thread {
+                      try {
+                          val priecinok = File(cacheDir, "updates").apply { if (!exists()) mkdirs() }
+                          priecinok.listFiles()?.forEach { it.delete() }
+                          val apkSubor = File(priecinok, "dns_locker_update.apk")
+
+                          var aktualnaUrl = apkUrl
+                          var conn: HttpURLConnection
+                          var presmerovania = 0
+                          while (true) {
+                              conn = (URL(aktualnaUrl).openConnection() as HttpURLConnection).apply {
+                                  instanceFollowRedirects = false
+                                  connectTimeout = 20000
+                                  readTimeout = 45000
+                                  setRequestProperty("User-Agent", "DNS-Locker-Updater")
+                                  setRequestProperty("Accept", "application/octet-stream")
+                              }
+                              val kod = conn.responseCode
+                              if (kod in 301..308 && presmerovania < 8) {
+                                  val loc = conn.getHeaderField("Location") ?: break
+                                  aktualnaUrl = if (loc.startsWith("http")) loc else URL(URL(aktualnaUrl), loc).toString()
+                                  presmerovania++
+                                  conn.disconnect()
+                              } else {
+                                  break
+                              }
+                          }
+
+                          val status = conn.responseCode
+                          if (status !in 200..299) {
+                              conn.disconnect()
+                              throw Exception("HTTP $status")
+                          }
+
+                          conn.inputStream.use { vstup ->
+                              FileOutputStream(apkSubor).use { vystup ->
+                                  val buf = ByteArray(16384)
+                                  var n: Int
+                                  while (vstup.read(buf).also { n = it } != -1) {
+                                      vystup.write(buf, 0, n)
+                                  }
+                                  vystup.flush()
+                              }
+                          }
+                          conn.disconnect()
+
+                          runOnUiThread {
+                              val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkSubor)
+                              startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                  setDataAndType(uri, "application/vnd.android.package-archive")
+                                  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                              })
+                              result.success(true)
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread { result.error("CHYBA_STAHOVANIA", e.message, null) }
+                      }
+                  }.start()
+              }
+
+              private fun readSystemDns(): Map<String, String> {
+                  val mode = try {
+                      Settings.Global.getString(contentResolver, "private_dns_mode") ?: "opportunistic"
+                  } catch (_: Exception) {
+                      "opportunistic"
+                  }
+                  val host = try {
+                      Settings.Global.getString(contentResolver, "private_dns_specifier") ?: ""
+                  } catch (_: Exception) {
+                      ""
+                  }
+                  return mapOf(
+                      "systemDnsMode" to mode,
+                      "systemDnsHost" to host
+                  )
+              }
+
+              private fun isAccessibilityEnabled(): Boolean {
+                  if (SettingsBlockerService.isServiceRunning) return true
+                  try {
+                      val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+                      val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                      for (info in enabledServices) {
+                          val id = info.id ?: ""
+                          if (id.contains(packageName, ignoreCase = true) ||
+                              id.contains("SettingsBlockerService", ignoreCase = true)) {
+                              return true
+                          }
+                      }
+                  } catch (_: Exception) {}
+
+                  return try {
+                      val settingValue = Settings.Secure.getString(
+                          contentResolver,
+                          Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                      ) ?: ""
+                      val splitter = TextUtils.SimpleStringSplitter(':')
+                      splitter.setString(settingValue)
+                      while (splitter.hasNext()) {
+                          if (splitter.next().contains(packageName, ignoreCase = true)) return true
+                      }
+                      false
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              private fun isBatteryOptimizationIgnored(): Boolean {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+                  return try {
+                      val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                      pm.isIgnoringBatteryOptimizations(packageName)
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              private fun isAutostartEnabled(): Boolean {
+                  return try {
+                      val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+                      val method = AppOpsManager::class.java.getMethod(
+                          "checkOpNoThrow",
+                          Int::class.javaPrimitiveType,
+                          Int::class.javaPrimitiveType,
+                          String::class.java
+                      )
+                      val res = method.invoke(appOps, 10008, Process.myUid(), packageName) as Int
+                      res == AppOpsManager.MODE_ALLOWED
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+
+              private fun openPrivateDnsSettings() {
+                  val candidates = listOf(
+                      Intent("android.settings.PRIVATE_DNS_SETTINGS"),
+                      Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                      Intent(Settings.ACTION_SETTINGS)
+                  )
+                  for (intent in candidates) {
+                      try {
+                          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          startActivity(intent)
+                          return
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              private fun openXiaomiAutostart() {
+                  val intents = listOf(
+                      Intent().setComponent(
+                          ComponentName(
+                              "com.miui.securitycenter",
+                              "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                          )
+                      ),
+                      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                          data = Uri.parse("package:$packageName")
+                      }
+                  )
+                  for (intent in intents) {
+                      try {
+                          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          startActivity(intent)
+                          return
+                      } catch (_: Exception) {}
+                  }
+              }
+          }""")
+
+          zapis(f"{PROJEKT}/lib/main.dart", """import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+          import 'dart:math';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          const String kAppVersion = '1.0.5';
+          const String kBuildDate = '11.12.2026';
+          const String kAuthor = 'Dominik Kočiš';
+          const String kRepo = 'dmodingsk-official/dns-locker';
+
+          void main() {
+            WidgetsFlutterBinding.ensureInitialized();
+            runApp(const DnsLockerApp());
+          }
+
+          class DnsLockerApp extends StatefulWidget {
+            const DnsLockerApp({super.key});
+
+            @override
+            State<DnsLockerApp> createState() => _DnsLockerAppState();
+          }
+
+          class _DnsLockerAppState extends State<DnsLockerApp> {
+            ThemeMode _themeMode = ThemeMode.system;
+            String _lang = 'sk';
+            String _commandText = '';
+
+            @override
+            Widget build(BuildContext context) {
+              final lightTheme = ThemeData(
+                useMaterial3: true,
+                brightness: Brightness.light,
+                scaffoldBackgroundColor: const Color(0xFFF4F5F7),
+                colorScheme: const ColorScheme.light(
+                  primary: Color(0xFF1F2937),
+                  onPrimary: Colors.white,
+                  secondary: Color(0xFF4B5563),
+                  onSecondary: Colors.white,
+                  surface: Colors.white,
+                  onSurface: Color(0xFF111827),
+                  outline: Color(0xFFD1D5DB),
+                ),
+                appBarTheme: const AppBarTheme(
+                  backgroundColor: Color(0xFFF4F5F7),
+                  foregroundColor: Color(0xFF111827),
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                ),
+                cardTheme: CardThemeData(
+                  color: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                ),
+              );
+
+              final darkTheme = ThemeData(
+                useMaterial3: true,
+                brightness: Brightness.dark,
+                scaffoldBackgroundColor: const Color(0xFF121316),
+                colorScheme: const ColorScheme.dark(
+                  primary: Color(0xFFE5E7EB),
+                  onPrimary: Color(0xFF111827),
+                  secondary: Color(0xFF9CA3AF),
+                  onSecondary: Color(0xFF111827),
+                  surface: Color(0xFF1C1E22),
+                  onSurface: Color(0xFFF3F4F6),
+                  outline: Color(0xFF374151),
+                ),
+                appBarTheme: const AppBarTheme(
+                  backgroundColor: Color(0xFF121316),
+                  foregroundColor: Color(0xFFF3F4F6),
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                ),
+                cardTheme: CardThemeData(
+                  color: const Color(0xFF1C1E22),
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Color(0xFF2D3139)),
+                  ),
+                ),
+              );
+
+              final snowActive = _commandText.trim().toLowerCase() == '-christmas';
+
+              return MaterialApp(
+                debugShowCheckedModeBanner: false,
+                title: 'DNS Locker',
+                themeMode: _themeMode,
+                theme: lightTheme,
+                darkTheme: darkTheme,
+                builder: (context, child) => SnowOverlay(
+                  enabled: snowActive,
+                  child: child ?? const SizedBox.shrink(),
+                ),
+                home: HomeScreen(
+                  lang: _lang,
+                  themeMode: _themeMode,
+                  commandText: _commandText,
+                  onThemeChanged: (val) => setState(() => _themeMode = val),
+                  onLanguageChanged: (val) => setState(() => _lang = val),
+                  onCommandChanged: (val) => setState(() => _commandText = val),
+                ),
+              );
+            }
+          }
+
+          class SnowOverlay extends StatefulWidget {
+            final bool enabled;
+            final Widget child;
+            const SnowOverlay({super.key, required this.enabled, required this.child});
+
+            @override
+            State<SnowOverlay> createState() => _SnowOverlayState();
+          }
+
+          class _SnowOverlayState extends State<SnowOverlay> with SingleTickerProviderStateMixin {
+            late final AnimationController _ctrl;
+            late final List<List<double>> _flakes;
+
+            @override
+            void initState() {
+              super.initState();
+              final rnd = Random(42);
+              _flakes = List.generate(45, (_) => [
+                rnd.nextDouble(),
+                0.35 + rnd.nextDouble() * 0.65,
+                1.5 + rnd.nextDouble() * 2.3,
+                rnd.nextDouble() * pi * 2,
+              ]);
+              _ctrl = AnimationController(vsync: this, duration: const Duration(seconds: 7));
+              if (widget.enabled) _ctrl.repeat();
+            }
+
+            @override
+            void didUpdateWidget(covariant SnowOverlay oldWidget) {
+              super.didUpdateWidget(oldWidget);
+              if (widget.enabled && !_ctrl.isAnimating) {
+                _ctrl.repeat();
+              } else if (!widget.enabled && _ctrl.isAnimating) {
+                _ctrl.stop();
+              }
+            }
+
+            @override
+            void dispose() {
+              _ctrl.dispose();
+              super.dispose();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              if (!widget.enabled) return widget.child;
+              return Stack(
+                children: [
+                  widget.child,
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: AnimatedBuilder(
+                        animation: _ctrl,
+                        builder: (_, __) => CustomPaint(painter: _SnowPainter(_ctrl.value, _flakes)),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+          }
+
+          class _SnowPainter extends CustomPainter {
+            final double p;
+            final List<List<double>> flakes;
+            _SnowPainter(this.p, this.flakes);
+
+            @override
+            void paint(Canvas canvas, Size size) {
+              final paint = Paint()..color = const Color(0xFF9CA3AF).withOpacity(0.55);
+              for (final f in flakes) {
+                final dy = ((p * f[1] + f[0]) % 1.0) * size.height;
+                final dx = ((f[0] + sin(p * 2 * pi + f[3]) * 0.03) % 1.0) * size.width;
+                canvas.drawCircle(Offset(dx, dy), f[2], paint);
+              }
+            }
+
+            @override
+            bool shouldRepaint(covariant _SnowPainter old) => old.p != p;
+          }
+
+          class AppStrings {
+            static const Map<String, Map<String, String>> data = {
+              'sk': {
+                'title': 'DNS Locker',
+                'status_custom': 'Súkromné DNS aktívne',
+                'status_auto_title': 'Automatické DNS',
+                'status_off_title': 'Súkromné DNS vypnuté',
+                'status_off': 'Vypnuté',
+                'status_auto': 'Automaticky',
+                'open_dns_btn': 'Nastaviť v mobile',
+                'date_label': 'Zamknúť zmeny DNS do dátumu:',
+                'select_date': 'Vybrať dátum a čas',
+                'lock_btn': 'ZAMKNÚŤ DNS',
+                'remaining': 'Zostávajúci čas zámku:',
+                'extend_1d': '+1 deň',
+                'extend_7d': '+7 dní',
+                'block_vpn_title': 'Blokovať VPN v Nastaveniach (voliteľné)',
+                'block_vpn_desc': 'Zabráni obídeniu Súkromného DNS cez nastavenia VPN.',
+                'blocked_pages_title': 'Blokované stránky v Nastaveniach',
+                'blocked_pages_desc': 'Keď sa v Nastaveniach otvorí stránka s týmto názvom, DNS Locker ju zavrie. Ostatné nastavenia fungujú normálne.',
+                'add_page_hint': 'Presný názov stránky',
+                'add_btn': 'Pridať',
+                'recent_pages': 'NAPOSLEDY OTVORENÉ V NASTAVENIACH',
+                'perms_title': 'Povolenia a stav',
+                'p1_title': '1. Služba prístupnosti (Potrebné)',
+                'p1_desc': 'Sleduje názov otvorenej stránky v Nastaveniach a zavrie ju počas zámku.',
+                'p2_title': '2. Správca zariadenia (Voliteľné)',
+                'p2_desc': 'Ak nie je zapnuté, aplikácia funguje normálne bez blokovania odinštalovania.',
+                'p3_title': '3. Bez obmedzenia batérie (Voliteľné)',
+                'p3_desc': 'Zabráni systému uspať DNS Locker na pozadí.',
+                'p4_title': '4. Automatické spustenie (Voliteľné)',
+                'p4_desc': 'Povolí beh po reštarte telefónu (Poco / Xiaomi).',
+                'state_on': 'Zapnuté',
+                'state_off': 'Nie je zapnuté',
+                'warn_title': 'Potvrdiť uzamknutie?',
+                'warn_body': 'Až do vypršania odpočtu nebude možné otvoriť nastavenia Súkromnej DNS ani upravovať blokované stránky. Odpočet beží nezávisle od systémových hodín.',
+                'cancel': 'Zrušiť',
+                'confirm': 'Áno, zamknúť',
+                'settings': 'Nastavenia',
+                'theme_mode': 'Vzhľad aplikácie',
+                'theme_system': 'Podľa telefónu',
+                'theme_light': 'Svetlý',
+                'theme_dark': 'Tmavý',
+                'language': 'Jazyk aplikácie',
+                'command_label': 'Príkazové políčko',
+                'check_update': 'Skontrolovať aktualizácie',
+                'check_update_desc': 'Automaticky stiahnuť a nainštalovať novú verziu z GitHubu',
+                'up_to_date': 'Máš najnovšiu verziu (1.0.5).',
+                'update_available': 'Dostupná nová verzia',
+                'install_now': 'Aktualizovať teraz',
+                'downloading_update': 'Sťahujem aktualizáciu...',
+                'update_error': 'Nepodarilo sa overiť alebo stiahnuť aktualizáciu.',
+                'ios_profile': 'iOS Rezervný profil (.mobileconfig)',
+                'ios_profile_desc': 'Skopírovať XML profil pre iPhone / iPad',
+                'copied': 'iOS profil skopírovaný do schránky!',
+                'version': 'Verzia',
+                'build_date': 'Dátum vytvorenia',
+                'author': 'Autor',
+                'err_date': 'Vyber budúci dátum a čas!',
+                'err_acc': 'Najprv zapni Službu prístupnosti (1. položka), aby apka dokázala zavrieť DNS stránku!',
+                'extended_toast': 'Zámok bol úspešne predĺžený!',
+              },
+              'en': {
+                'title': 'DNS Locker',
+                'status_custom': 'Private DNS Active',
+                'status_auto_title': 'Automatic DNS',
+                'status_off_title': 'Private DNS Off',
+                'status_off': 'Off',
+                'status_auto': 'Automatic',
+                'open_dns_btn': 'Open Phone DNS',
+                'date_label': 'Lock DNS changes until date:',
+                'select_date': 'Select date & time',
+                'lock_btn': 'LOCK DNS',
+                'remaining': 'Time remaining:',
+                'extend_1d': '+1 day',
+                'extend_7d': '+7 days',
+                'block_vpn_title': 'Block VPN in Settings (optional)',
+                'block_vpn_desc': 'Prevents bypassing Private DNS through VPN settings.',
+                'blocked_pages_title': 'Blocked Settings Pages',
+                'blocked_pages_desc': 'When Settings opens a page with one of these titles, DNS Locker closes it. Other settings work normally.',
+                'add_page_hint': 'Exact page title',
+                'add_btn': 'Add',
+                'recent_pages': 'OPENED LATELY IN SETTINGS',
+                'perms_title': 'Permissions & Status',
+                'p1_title': '1. Accessibility Service (Required)',
+                'p1_desc': 'Detects blocked Settings page titles and closes them during lock.',
+                'p2_title': '2. Device Admin (Optional)',
+                'p2_desc': 'If not enabled, the app runs normally without blocking uninstall.',
+                'p3_title': '3. Ignore Battery Optimization (Optional)',
+                'p3_desc': 'Prevents the OS from stopping DNS Locker in the background.',
+                'p4_title': '4. Autostart (Optional)',
+                'p4_desc': 'Keeps protection active after reboot (Poco / Xiaomi).',
+                'state_on': 'Enabled',
+                'state_off': 'Not enabled',
+                'warn_title': 'Confirm Lock?',
+                'warn_body': 'Until the countdown ends, blocked Settings pages cannot be opened or modified.',
+                'cancel': 'Cancel',
+                'confirm': 'Yes, Lock',
+                'settings': 'Settings',
+                'theme_mode': 'App Theme',
+                'theme_system': 'System default',
+                'theme_light': 'Light',
+                'theme_dark': 'Dark',
+                'language': 'App Language',
+                'command_label': 'Command field',
+                'check_update': 'Check for Updates',
+                'check_update_desc': 'Automatically download and install new version from GitHub',
+                'up_to_date': 'You have the latest version (1.0.5).',
+                'update_available': 'New Version Available',
+                'install_now': 'Update Now',
+                'downloading_update': 'Downloading update...',
+                'update_error': 'Failed to check or download update.',
+                'ios_profile': 'iOS Backup Profile (.mobileconfig)',
+                'ios_profile_desc': 'Copy XML profile for iPhone / iPad',
+                'copied': 'iOS profile copied to clipboard!',
+                'version': 'Version',
+                'build_date': 'Build Date',
+                'author': 'Author',
+                'err_date': 'Pick a future date and time!',
+                'err_acc': 'Please enable Accessibility Service (item 1) first!',
+                'extended_toast': 'Lock duration successfully extended!',
+              },
+            };
+
+            static String get(String lang, String key) => data[lang]?[key] ?? data['sk']![key]!;
+          }
+
+          class _SystemDnsState {
+            final String mode;
+            final String host;
+            const _SystemDnsState(this.mode, this.host);
+          }
+
+          class HomeScreen extends StatefulWidget {
+            final String lang;
+            final ThemeMode themeMode;
+            final String commandText;
+            final ValueChanged<ThemeMode> onThemeChanged;
+            final ValueChanged<String> onLanguageChanged;
+            final ValueChanged<String> onCommandChanged;
+
+            const HomeScreen({
+              super.key,
+              required this.lang,
+              required this.themeMode,
+              required this.commandText,
+              required this.onThemeChanged,
+              required this.onLanguageChanged,
+              required this.onCommandChanged,
+            });
+
+            @override
+            State<HomeScreen> createState() => _HomeScreenState();
+          }
+
+          class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+            final ValueNotifier<Duration> _remainingNotifier = ValueNotifier<Duration>(Duration.zero);
+            final ValueNotifier<_SystemDnsState> _sysDnsNotifier =
+                ValueNotifier<_SystemDnsState>(const _SystemDnsState('opportunistic', ''));
+
+            DateTime? _selectedDate;
+            bool _isLocked = false;
+            bool _blockVpn = false;
+            Timer? _timer;
+            Timer? _dnsPollTimer;
+
+            List<String> _blockedPages = [
+              'Súkromné DNS',
+              'Názov hostiteľa poskytovateľa súkromného DNS',
+              'Privátna DNS',
+              'Meno poskytovateľa Privátnej DNS',
+              'Soukromé DNS',
+              'Prywatny DNS',
+              'Privát DNS',
+              'Private DNS',
+            ];
+            List<String> _recentPages = [];
+
+            bool _accOk = false;
+            bool _adminOk = false;
+            bool _batteryOk = false;
+            bool _autostartOk = false;
+
+            static const MethodChannel _channel = MethodChannel('com.dominik.dns_locker/native');
+
+            String t(String key) => AppStrings.get(widget.lang, key);
+
+            @override
+            void initState() {
+              super.initState();
+              WidgetsBinding.instance.addObserver(this);
+              _loadState();
+              _dnsPollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshSystemDnsOnly());
+            }
+
+            @override
+            void dispose() {
+              WidgetsBinding.instance.removeObserver(this);
+              _timer?.cancel();
+              _dnsPollTimer?.cancel();
+              _remainingNotifier.dispose();
+              _sysDnsNotifier.dispose();
+              super.dispose();
+            }
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {
+              if (state == AppLifecycleState.resumed) {
+                _loadState();
+              }
+            }
+
+            Future<void> _refreshSystemDnsOnly() async {
+              try {
+                final res = await _channel.invokeMapMethod<String, dynamic>('getSystemDns');
+                if (res != null && mounted) {
+                  final mode = (res['systemDnsMode'] ?? 'opportunistic').toString();
+                  final host = (res['systemDnsHost'] ?? '').toString();
+                  if (_sysDnsNotifier.value.mode != mode || _sysDnsNotifier.value.host != host) {
+                    _sysDnsNotifier.value = _SystemDnsState(mode, host);
+                  }
+                }
+              } catch (_) {}
+            }
+
+            Future<void> _loadState() async {
+              try {
+                final res = await _channel.invokeMapMethod<String, dynamic>('getFullState');
+                if (res != null && mounted) {
+                  final String sysMode = (res['systemDnsMode'] ?? 'opportunistic').toString();
+                  final String sysHost = (res['systemDnsHost'] ?? '').toString();
+                  final int remainingMs = (res['remainingMs'] as num?)?.toInt() ?? 0;
+                  final bool shouldLock = remainingMs > 0;
+
+                  _sysDnsNotifier.value = _SystemDnsState(sysMode, sysHost);
+
+                  setState(() {
+                    _blockVpn = res['blockVpn'] == true;
+                    _blockedPages = List<String>.from(res['blockedPages'] ?? _blockedPages);
+                    _recentPages = List<String>.from(res['recentPages'] ?? []).take(4).toList();
+                    _accOk = res['accOk'] == true;
+                    _adminOk = res['adminOk'] == true;
+                    _batteryOk = res['batteryOk'] == true;
+                    _autostartOk = res['autostartOk'] == true;
+                    _isLocked = shouldLock;
+                  });
+
+                  if (shouldLock) {
+                    _startLocalTicker(Duration(milliseconds: remainingMs));
+                  } else {
+                    _timer?.cancel();
+                    _remainingNotifier.value = Duration.zero;
+                  }
+                }
+              } catch (_) {}
+            }
+
+            void _startLocalTicker(Duration initialRemaining) {
+              _remainingNotifier.value = initialRemaining;
+              if (!_isLocked && mounted) {
+                setState(() => _isLocked = true);
+              }
+
+              _timer?.cancel();
+              _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+                final current = _remainingNotifier.value;
+                if (current.inSeconds <= 1) {
+                  timer.cancel();
+                  _loadState();
+                } else {
+                  _remainingNotifier.value = current - const Duration(seconds: 1);
+                }
+              });
+            }
+
+            Future<void> _pickDateTime() async {
+              final now = DateTime.now();
+              final date = await showDatePicker(
+                context: context,
+                initialDate: _selectedDate ?? now.add(const Duration(days: 7)),
+                firstDate: now,
+                lastDate: now.add(const Duration(days: 3650)),
+              );
+              if (date == null || !mounted) return;
+
+              final time = await showTimePicker(
+                context: context,
+                initialTime: TimeOfDay.fromDateTime(_selectedDate ?? now.add(const Duration(hours: 1))),
+              );
+              if (time == null || !mounted) return;
+
+              setState(() {
+                _selectedDate = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+              });
+            }
+
+            void _confirmLock() {
+              final now = DateTime.now();
+              if (_selectedDate == null || _selectedDate!.isBefore(now)) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('err_date'))));
+                return;
+              }
+              if (!_accOk) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('err_acc'))));
+                return;
+              }
+
+              final duration = _selectedDate!.difference(now);
+
+              showDialog(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  icon: const Icon(Icons.lock_rounded, size: 36),
+                  title: Text(t('warn_title')),
+                  content: Text(t('warn_body')),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('cancel'))),
+                    FilledButton(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await _channel.invokeMethod('startLock', {
+                          'durationMs': duration.inMilliseconds,
+                          'blockedPages': _blockedPages,
+                          'blockVpn': _blockVpn,
+                        });
+                        _startLocalTicker(duration);
+                      },
+                      child: Text(t('confirm')),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            Future<void> _extendLock(Duration extra) async {
+              final newRemMs = await _channel.invokeMethod<num>('extendLock', {
+                'extraMillis': extra.inMilliseconds,
+              });
+              if (newRemMs != null && newRemMs > 0 && mounted) {
+                _startLocalTicker(Duration(milliseconds: newRemMs.toInt()));
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('extended_toast'))));
+              }
+            }
+
+            String _formatDuration(Duration d) {
+              final days = d.inDays;
+              final hours = d.inHours.remainder(24).toString().padLeft(2, '0');
+              final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+              final secs = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+              return days > 0 ? days.toString() + 'd ' + hours + 'h ' + mins + 'm ' + secs + 's' : hours + 'h ' + mins + 'm ' + secs + 's';
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final cs = Theme.of(context).colorScheme;
+
+              return Scaffold(
+                appBar: AppBar(
+                  title: Text(t('title'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.settings_outlined),
+                      onPressed: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => SettingsScreen(
+                              lang: widget.lang,
+                              themeMode: widget.themeMode,
+                              commandText: widget.commandText,
+                              isLocked: _isLocked,
+                              blockVpn: _blockVpn,
+                              blockedPages: _blockedPages,
+                              recentPages: _recentPages,
+                              onThemeChanged: widget.onThemeChanged,
+                              onLanguageChanged: widget.onLanguageChanged,
+                              onCommandChanged: widget.onCommandChanged,
+                              onBlockedPagesChanged: (list) async {
+                                setState(() => _blockedPages = list);
+                                await _channel.invokeMethod('updateBlockedPages', {'blockedPages': list});
+                              },
+                              onBlockVpnChanged: (val) async {
+                                setState(() => _blockVpn = val);
+                                await _channel.invokeMethod('updateBlockVpn', {'blockVpn': val});
+                              },
+                            ),
+                          ),
+                        );
+                        _loadState();
+                      },
+                    ),
+                  ],
+                ),
+                body: RefreshIndicator(
+                  onRefresh: _loadState,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      ValueListenableBuilder<_SystemDnsState>(
+                        valueListenable: _sysDnsNotifier,
+                        builder: (context, sys, _) {
+                          final custom = sys.mode == 'hostname' && sys.host.isNotEmpty;
+                          return Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        custom ? Icons.verified_user_outlined : Icons.dns_outlined,
+                                        color: custom ? const Color(0xFF16A34A) : cs.onSurface,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          custom
+                                              ? t('status_custom')
+                                              : (sys.mode == 'off' ? t('status_off_title') : t('status_auto_title')),
+                                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (custom) ...[
+                                    const SizedBox(height: 6),
+                                    Text(sys.host, style: TextStyle(color: cs.secondary, fontSize: 13)),
+                                  ],
+                                  const SizedBox(height: 12),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _channel.invokeMethod('openDnsSettings'),
+                                    icon: const Icon(Icons.open_in_new, size: 18),
+                                    label: Text(t('open_dns_btn')),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: ValueListenableBuilder<Duration>(
+                            valueListenable: _remainingNotifier,
+                            builder: (context, rem, _) {
+                              if (_isLocked && rem.inSeconds > 0) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.lock_outline, size: 20),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          t('remaining'),
+                                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      _formatDuration(rem),
+                                      style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: [
+                                        OutlinedButton(
+                                          onPressed: () => _extendLock(const Duration(days: 1)),
+                                          child: Text(t('extend_1d')),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        OutlinedButton(
+                                          onPressed: () => _extendLock(const Duration(days: 7)),
+                                          child: Text(t('extend_7d')),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                );
+                              }
+
+                              final d = _selectedDate;
+                              final dateText = d == null
+                                  ? t('select_date')
+                                  : d.day.toString().padLeft(2, '0') + '.' +
+                                    d.month.toString().padLeft(2, '0') + '.' +
+                                    d.year.toString() + '  ' +
+                                    d.hour.toString().padLeft(2, '0') + ':' +
+                                    d.minute.toString().padLeft(2, '0');
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    t('date_label'),
+                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  OutlinedButton.icon(
+                                    onPressed: _pickDateTime,
+                                    icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                                    label: Text(dateText),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  FilledButton.icon(
+                                    onPressed: _confirmLock,
+                                    icon: const Icon(Icons.lock_outline),
+                                    label: Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 12),
+                                      child: Text(
+                                        t('lock_btn'),
+                                        style: const TextStyle(fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4, bottom: 8),
+                        child: Text(
+                          t('perms_title'),
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: cs.secondary),
+                        ),
+                      ),
+                      _permissionCard(
+                        title: t('p1_title'),
+                        desc: t('p1_desc'),
+                        enabled: _accOk,
+                        optional: false,
+                        onTap: () => _channel.invokeMethod('openAccessibility'),
+                      ),
+                      const SizedBox(height: 8),
+                      _permissionCard(
+                        title: t('p2_title'),
+                        desc: t('p2_desc'),
+                        enabled: _adminOk,
+                        optional: true,
+                        onTap: () => _channel.invokeMethod('openDeviceAdmin'),
+                      ),
+                      const SizedBox(height: 8),
+                      _permissionCard(
+                        title: t('p3_title'),
+                        desc: t('p3_desc'),
+                        enabled: _batteryOk,
+                        optional: true,
+                        onTap: () => _channel.invokeMethod('openBattery'),
+                      ),
+                      const SizedBox(height: 8),
+                      _permissionCard(
+                        title: t('p4_title'),
+                        desc: t('p4_desc'),
+                        enabled: _autostartOk,
+                        optional: true,
+                        onTap: () => _channel.invokeMethod('openAutostart'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            Widget _permissionCard({
+              required String title,
+              required String desc,
+              required bool enabled,
+              required bool optional,
+              required VoidCallback onTap,
+            }) {
+              final cs = Theme.of(context).colorScheme;
+              final dimmed = optional && !enabled;
+
+              return Opacity(
+                opacity: dimmed ? 0.65 : 1.0,
+                child: Card(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: onTap,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                                const SizedBox(height: 4),
+                                Text(desc, style: TextStyle(fontSize: 12, color: cs.secondary)),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: enabled
+                                  ? const Color(0xFF16A34A).withOpacity(0.14)
+                                  : cs.onSurface.withOpacity(0.07),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              enabled ? t('state_on') : t('state_off'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: enabled ? const Color(0xFF16A34A) : cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class SettingsScreen extends StatefulWidget {
+            final String lang;
+            final ThemeMode themeMode;
+            final String commandText;
+            final bool isLocked;
+            final bool blockVpn;
+            final List<String> blockedPages;
+            final List<String> recentPages;
+            final ValueChanged<ThemeMode> onThemeChanged;
+            final ValueChanged<String> onLanguageChanged;
+            final ValueChanged<String> onCommandChanged;
+            final ValueChanged<List<String>> onBlockedPagesChanged;
+            final ValueChanged<bool> onBlockVpnChanged;
+
+            const SettingsScreen({
+              super.key,
+              required this.lang,
+              required this.themeMode,
+              required this.commandText,
+              required this.isLocked,
+              required this.blockVpn,
+              required this.blockedPages,
+              required this.recentPages,
+              required this.onThemeChanged,
+              required this.onLanguageChanged,
+              required this.onCommandChanged,
+              required this.onBlockedPagesChanged,
+              required this.onBlockVpnChanged,
+            });
+
+            @override
+            State<SettingsScreen> createState() => _SettingsScreenState();
+          }
+
+          class _SettingsScreenState extends State<SettingsScreen> {
+            static const MethodChannel _channel = MethodChannel('com.dominik.dns_locker/native');
+            late final TextEditingController _cmdCtrl;
+            late final TextEditingController _pageCtrl;
+            late ThemeMode _currentTheme;
+            late bool _currentBlockVpn;
+            late List<String> _currentBlockedPages;
+            bool _checkingUpdate = false;
+            bool _downloadingUpdate = false;
+
+            String t(String key) => AppStrings.get(widget.lang, key);
+
+            @override
+            void initState() {
+              super.initState();
+              _cmdCtrl = TextEditingController(text: widget.commandText);
+              _pageCtrl = TextEditingController();
+              _currentTheme = widget.themeMode;
+              _currentBlockVpn = widget.blockVpn;
+              _currentBlockedPages = List<String>.from(widget.blockedPages);
+            }
+
+            @override
+            void dispose() {
+              _cmdCtrl.dispose();
+              _pageCtrl.dispose();
+              super.dispose();
+            }
+
+            void _addPage(String title) {
+              if (widget.isLocked) return;
+              final clean = title.trim();
+              if (clean.isEmpty) return;
+              if (!_currentBlockedPages.any((e) => e.toLowerCase() == clean.toLowerCase())) {
+                setState(() => _currentBlockedPages.add(clean));
+                widget.onBlockedPagesChanged(_currentBlockedPages);
+              }
+              _pageCtrl.clear();
+            }
+
+            void _removePage(String title) {
+              if (widget.isLocked) return;
+              setState(() => _currentBlockedPages.remove(title));
+              widget.onBlockedPagesChanged(_currentBlockedPages);
+            }
+
+            bool _isNewer(String remoteTag, String localVer) {
+              final r = remoteTag.replaceAll(RegExp(r'[^0-9.]'), '').split('.').map((e) => int.tryParse(e) ?? 0).toList();
+              final c = localVer.replaceAll(RegExp(r'[^0-9.]'), '').split('.').map((e) => int.tryParse(e) ?? 0).toList();
+              final n = r.length > c.length ? r.length : c.length;
+              for (int i = 0; i < n; i++) {
+                final rv = i < r.length ? r[i] : 0;
+                final cv = i < c.length ? c[i] : 0;
+                if (rv > cv) return true;
+                if (rv < cv) return false;
+              }
+              return false;
+            }
+
+            Future<void> _checkForUpdates() async {
+              if (_checkingUpdate || _downloadingUpdate) return;
+              setState(() => _checkingUpdate = true);
+
+              try {
+                final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+                final req = await client.getUrl(Uri.parse('https://api.github.com/repos/' + kRepo + '/releases/latest'));
+                req.headers.set('Accept', 'application/vnd.github+json');
+                req.headers.set('User-Agent', 'DNS-Locker-App');
+                final res = await req.close();
+
+                if (res.statusCode == 200) {
+                  final raw = await res.transform(utf8.decoder).join();
+                  final map = json.decode(raw) as Map<String, dynamic>;
+                  final tag = (map['tag_name'] ?? '').toString();
+                  final assets = (map['assets'] as List?) ?? [];
+
+                  String? apkUrl;
+                  for (final a in assets) {
+                    final name = (a['name'] ?? '').toString().toLowerCase();
+                    if (name.endsWith('.apk')) {
+                      apkUrl = (a['browser_download_url'] ?? '').toString();
+                      break;
+                    }
+                  }
+
+                  if (!mounted) return;
+                  if (apkUrl != null && apkUrl.isNotEmpty && _isNewer(tag, kAppVersion)) {
+                    showDialog(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text(t('update_available') + ': ' + tag),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('cancel'))),
+                          FilledButton(
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              setState(() => _downloadingUpdate = true);
+                              try {
+                                await _channel.invokeMethod('stiahniAInstalujApk', {'url': apkUrl});
+                              } catch (_) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('update_error'))));
+                                }
+                              } finally {
+                                if (mounted) setState(() => _downloadingUpdate = false);
+                              }
+                            },
+                            child: Text(t('install_now')),
+                          ),
+                        ],
+                      ),
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('up_to_date'))));
+                  }
+                }
+                client.close();
+              } catch (_) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('update_error'))));
+                }
+              } finally {
+                if (mounted) setState(() => _checkingUpdate = false);
+              }
+            }
+
+            String _buildIosProfile() {
+              return '''<?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>PayloadContent</key>
+            <array>
+              <dict>
+                <key>DNSSettings</key>
+                <dict>
+                  <key>DNSProtocol</key>
+                  <string>TLS</string>
+                  <key>ServerName</key>
+                  <string>dns.nextdns.io</string>
+                </dict>
+                <key>PayloadType</key>
+                <string>com.apple.dnsSettings.managed</string>
+                <key>PayloadIdentifier</key>
+                <string>com.dominik.dnslocker.dns</string>
+                <key>PayloadUUID</key>
+                <string>A1B2C3D4-E5F6-7890-ABCD-1234567890AB</string>
+                <key>PayloadVersion</key>
+                <integer>1</integer>
+              </dict>
+            </array>
+            <key>PayloadDisplayName</key>
+            <string>DNS Locker Profile</string>
+            <key>PayloadIdentifier</key>
+            <string>com.dominik.dnslocker</string>
+            <key>PayloadRemovalDisallowed</key>
+            <true/>
+            <key>PayloadType</key>
+            <string>Configuration</string>
+            <key>PayloadUUID</key>
+            <string>F1E2D3C4-B5A6-7890-ABCD-0987654321FE</string>
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+          </dict>
+          </plist>''';
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final cs = Theme.of(context).colorScheme;
+              return Scaffold(
+                appBar: AppBar(title: Text(t('settings'))),
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Card(
+                      child: ListTile(
+                        title: Text(t('theme_mode')),
+                        trailing: DropdownButton<ThemeMode>(
+                          value: _currentTheme,
+                          underline: const SizedBox(),
+                          items: [
+                            DropdownMenuItem(value: ThemeMode.system, child: Text(t('theme_system'))),
+                            DropdownMenuItem(value: ThemeMode.light, child: Text(t('theme_light'))),
+                            DropdownMenuItem(value: ThemeMode.dark, child: Text(t('theme_dark'))),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() => _currentTheme = val);
+                              widget.onThemeChanged(val);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: ListTile(
+                        title: Text(t('language')),
+                        trailing: DropdownButton<String>(
+                          value: widget.lang,
+                          underline: const SizedBox(),
+                          items: const [
+                            DropdownMenuItem(value: 'sk', child: Text('Slovenčina')),
+                            DropdownMenuItem(value: 'en', child: Text('English')),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) widget.onLanguageChanged(val);
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Opacity(
+                      opacity: widget.isLocked ? 0.55 : 1.0,
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(t('blocked_pages_title'), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                              const SizedBox(height: 4),
+                              Text(t('blocked_pages_desc'), style: TextStyle(fontSize: 12, color: cs.secondary)),
+                              const SizedBox(height: 10),
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(t('block_vpn_title'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                                subtitle: Text(t('block_vpn_desc'), style: TextStyle(fontSize: 12, color: cs.secondary)),
+                                value: _currentBlockVpn,
+                                onChanged: widget.isLocked
+                                    ? null
+                                    : (val) {
+                                        setState(() => _currentBlockVpn = val);
+                                        widget.onBlockVpnChanged(val);
+                                      },
+                              ),
+                              const Divider(height: 16),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _pageCtrl,
+                                      enabled: !widget.isLocked,
+                                      decoration: InputDecoration(
+                                        hintText: t('add_page_hint'),
+                                        border: const OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                      onSubmitted: _addPage,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton(
+                                    onPressed: widget.isLocked ? null : () => _addPage(_pageCtrl.text),
+                                    child: Text(t('add_btn')),
+                                  ),
+                                ],
+                              ),
+                              if (widget.recentPages.isNotEmpty) ...[
+                                const SizedBox(height: 12),
+                                Text(t('recent_pages'), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.secondary)),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: widget.recentPages.map((recent) {
+                                    return ActionChip(
+                                      avatar: const Icon(Icons.add, size: 16),
+                                      label: Text(recent, style: const TextStyle(fontSize: 12)),
+                                      onPressed: widget.isLocked ? null : () => _addPage(recent),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: _currentBlockedPages.map((page) {
+                                  return Chip(
+                                    label: Text(page, style: const TextStyle(fontSize: 12)),
+                                    onDeleted: widget.isLocked ? null : () => _removePage(page),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: TextField(
+                          controller: _cmdCtrl,
+                          onChanged: widget.onCommandChanged,
+                          decoration: InputDecoration(
+                            labelText: t('command_label'),
+                            hintText: '-christmas',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.system_update_outlined),
+                        title: Text(t('check_update')),
+                        subtitle: Text(_downloadingUpdate ? t('downloading_update') : t('check_update_desc')),
+                        trailing: (_checkingUpdate || _downloadingUpdate)
+                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.refresh),
+                        onTap: _checkForUpdates,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.phone_iphone_outlined),
+                        title: Text(t('ios_profile')),
+                        subtitle: Text(t('ios_profile_desc')),
+                        trailing: const Icon(Icons.copy),
+                        onTap: () {
+                          Clipboard.setData(ClipboardData(text: _buildIosProfile()));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('copied'))));
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: Column(
+                        children: [
+                          ListTile(title: Text(t('version')), trailing: const Text(kAppVersion)),
+                          const Divider(height: 1),
+                          ListTile(title: Text(t('build_date')), trailing: const Text(kBuildDate)),
+                          const Divider(height: 1),
+                          ListTile(title: Text(t('author')), trailing: const Text(kAuthor)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }""")
+          PYEOF
+
+          keytool -genkeypair -v -keystore dns_locker/android/app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias dnslocker -storepass DnsLocker2026! -keypass DnsLocker2026! -dname "CN=DNS Locker, OU=Release, O=App, C=XX"
+          cd dns_locker
+          flutter pub get
+          flutter build apk --release
+
+      - name: Nahratie APK do Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: DNS-Locker-v1.0.5
+          path: dns_locker/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Vydanie v1.0.5 do Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v1.0.5
+          name: DNS Locker v1.0.5
+          files: dns_locker/build/app/outputs/flutter-apk/app-release.apk
