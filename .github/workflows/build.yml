@@ -1,9 +1,9 @@
-name: Build DNS Locker APK
+name: DNS Locker v1.0.5
 
 on:
-  workflow_dispatch:
   push:
     branches: [ main ]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,9 +12,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -23,20 +23,960 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Generate project
-        run: python3 setup_dns_locker.py
+      - name: Generovanie a build DNS Locker v1.0.5
+        run: |
+          python3 - << 'EOF'
+          import os, re, subprocess
 
-      - name: Build APK
-        working-directory: dns_locker
-        run: flutter build apk --release
+          PROJEKT = "dns_locker"
+          VERZIA = "1.0.5"
+          BUILD = 5
+          DATUM = "11.12.2026"
+          AUTOR = "Dominik Kočiš"
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+          def zapis(cesta, obsah):
+              os.makedirs(os.path.dirname(cesta), exist_ok=True)
+              with open(cesta, "w", encoding="utf-8") as f:
+                  f.write(obsah.strip() + "\n")
+
+          subprocess.run(["flutter", "create", "--org", "com.dominik", PROJEKT], check=True)
+
+          pubspec_cesta = f"{PROJEKT}/pubspec.yaml"
+          with open(pubspec_cesta, "r", encoding="utf-8") as f:
+              pubspec = f.read()
+          pubspec = re.sub(r"^version:\s*.+$", f"version: {VERZIA}+{BUILD}", pubspec, flags=re.MULTILINE)
+          with open(pubspec_cesta, "w", encoding="utf-8") as f:
+              f.write(pubspec)
+
+          gradle_cesta = f"{PROJEKT}/android/app/build.gradle.kts"
+          with open(gradle_cesta, "r", encoding="utf-8") as f:
+              gradle = f.read()
+
+          podpis = """signingConfigs {
+              create("release") {
+                  keyAlias = "dnslocker"
+                  keyPassword = "DnsLocker2026!"
+                  storeFile = file("release.jks")
+                  storePassword = "DnsLocker2026!"
+              }
+          }
+
+          buildTypes {"""
+          gradle = re.sub(r"\bbuildTypes\s*\{", podpis, gradle, count=1)
+          gradle = re.sub(
+              r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+              'signingConfig = signingConfigs.getByName("release")\n            isMinifyEnabled = false\n            isShrinkResources = false',
+              gradle,
+          )
+          with open(gradle_cesta, "w", encoding="utf-8") as f:
+              f.write(gradle)
+
+          res = f"{PROJEKT}/android/app/src/main/res"
+          kt = f"{PROJEKT}/android/app/src/main/kotlin/com/dominik/dns_locker"
+
+          zapis(f"{PROJEKT}/android/app/src/main/AndroidManifest.xml", """<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+              <application
+                  android:label="DNS Locker"
+                  android:name="${applicationName}"
+                  android:icon="@mipmap/ic_launcher">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:theme="@style/LaunchTheme"
+                      android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+                      android:hardwareAccelerated="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <meta-data
+                          android:name="io.flutter.embedding.android.NormalTheme"
+                          android:resource="@style/NormalTheme" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".BlokatorSluzba"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:label="DNS Locker Ochrana"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+                  <receiver
+                      android:name=".RestartPrijimac"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                      </intent-filter>
+                  </receiver>
+
+                  <meta-data android:name="flutterEmbedding" android:value="2" />
+              </application>
+          </manifest>""")
+
+          zapis(f"{res}/xml/accessibility_service_config.xml", """<?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/acc_desc"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:notificationTimeout="30"
+              android:canRetrieveWindowContent="true"
+              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews" />""")
+
+          zapis(f"{res}/values/strings.xml", """<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">DNS Locker</string>
+              <string name="acc_desc">Zatvára Súkromné DNS počas aktívneho zámku.</string>
+          </resources>""")
+
+          zapis(f"{kt}/Casovac.kt", """package com.dominik.dns_locker
+
+          import android.content.Context
+          import android.os.SystemClock
+
+          object Casovac {
+              private const val PREFS = "dns_locker_prefs"
+
+              fun spustiZamok(context: Context, trvanieMs: Long) {
+                  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  prefs.edit()
+                      .putBoolean("aktivny", trvanieMs > 0L)
+                      .putLong("zostava_ms", trvanieMs)
+                      .putLong("posledny_bod", SystemClock.elapsedRealtime())
+                      .putLong("koniec_cas", System.currentTimeMillis() + trvanieMs)
+                      .apply()
+              }
+
+              fun zistiZostavajuciCas(context: Context): Long {
+                  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  if (!prefs.getBoolean("aktivny", false)) return 0L
+
+                  val ulozene = prefs.getLong("zostava_ms", 0L)
+                  val posledny = prefs.getLong("posledny_bod", 0L)
+                  val teraz = SystemClock.elapsedRealtime()
+
+                  val novyZostatok = if (teraz >= posledny) {
+                      ulozene - (teraz - posledny)
+                  } else {
+                      prefs.getLong("koniec_cas", 0L) - System.currentTimeMillis()
+                  }
+
+                  if (novyZostatok <= 0L) {
+                      prefs.edit().putBoolean("aktivny", false).putLong("zostava_ms", 0L).apply()
+                      return 0L
+                  }
+
+                  prefs.edit()
+                      .putLong("zostava_ms", novyZostatok)
+                      .putLong("posledny_bod", teraz)
+                      .apply()
+                  return novyZostatok
+              }
+
+              fun jeZamknute(context: Context): Boolean = zistiZostavajuciCas(context) > 0L
+          }""")
+
+          zapis(f"{kt}/RestartPrijimac.kt", """package com.dominik.dns_locker
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class RestartPrijimac : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent?) {
+                  if (intent?.action == Intent.ACTION_BOOT_COMPLETED ||
+                      intent?.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+                      Casovac.jeZamknute(context)
+                  }
+              }
+          }""")
+
+          zapis(f"{kt}/BlokatorSluzba.kt", """package com.dominik.dns_locker
+
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Intent
+          import android.os.SystemClock
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+
+          class BlokatorSluzba : AccessibilityService() {
+
+              companion object {
+                  @Volatile
+                  var bezi: Boolean = false
+              }
+
+              private var poslednyZasah = 0L
+              private var pocetZasahov = 0
+
+              private val slova = listOf(
+                  "súkromné dns", "súkromného dns", "súkromná dns",
+                  "privátne dns", "privátna dns", "soukromé dns",
+                  "private dns", "prywatny dns", "privát dns",
+                  "poskytovateľa súkromného dns", "private dns provider hostname",
+                  "dns.nextdns.io", "cloudflare-dns.com", "adguard-dns.com"
+              )
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  bezi = true
+              }
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  bezi = false
+                  return super.onUnbind(intent)
+              }
+
+              override fun onDestroy() {
+                  bezi = false
+                  super.onDestroy()
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  bezi = true
+                  if (!Casovac.jeZamknute(this)) {
+                      pocetZasahov = 0
+                      return
+                  }
+
+                  val pkg = event?.packageName?.toString() ?: ""
+                  if (pkg == packageName) return
+
+                  var nasiel = false
+                  try {
+                      for (w in windows) {
+                          if (obsahujeDns(w.root)) {
+                              nasiel = true
+                              break
+                          }
+                      }
+                  } catch (_: Exception) {}
+
+                  if (!nasiel) {
+                      try {
+                          if (obsahujeDns(rootInActiveWindow)) nasiel = true
+                      } catch (_: Exception) {}
+                  }
+
+                  if (nasiel) {
+                      val teraz = SystemClock.elapsedRealtime()
+                      if (teraz - poslednyZasah > 180L) {
+                          pocetZasahov = if (teraz - poslednyZasah < 1400L) pocetZasahov + 1 else 1
+                          poslednyZasah = teraz
+                          performGlobalAction(GLOBAL_ACTION_BACK)
+                          if (pocetZasahov >= 2) {
+                              pocetZasahov = 0
+                              performGlobalAction(GLOBAL_ACTION_HOME)
+                          }
+                      }
+                  }
+              }
+
+              private fun obsahujeDns(koren: AccessibilityNodeInfo?): Boolean {
+                  if (koren == null) return false
+                  val fronta = ArrayDeque<AccessibilityNodeInfo>()
+                  fronta.add(koren)
+                  var navstivene = 0
+
+                  while (fronta.isNotEmpty() && navstivene < 350) {
+                      val uzol = fronta.removeFirst()
+                      navstivene++
+
+                      val txt = uzol.text?.toString()?.lowercase() ?: ""
+                      val desc = uzol.contentDescription?.toString()?.lowercase() ?: ""
+                      val id = uzol.viewIdResourceName?.lowercase() ?: ""
+
+                      if (id.contains("private_dns")) return true
+                      for (s in slova) {
+                          if (txt.contains(s) || desc.contains(s)) return true
+                      }
+
+                      for (i in 0 until uzol.childCount) {
+                          uzol.getChild(i)?.let { fronta.add(it) }
+                      }
+                  }
+                  return false
+              }
+
+              override fun onInterrupt() {}
+          }""")
+
+          zapis(f"{kt}/MainActivity.kt", """package com.dominik.dns_locker
+
+          import android.accessibilityservice.AccessibilityServiceInfo
+          import android.app.AppOpsManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.PowerManager
+          import android.os.Process
+          import android.provider.Settings
+          import android.text.TextUtils
+          import android.view.accessibility.AccessibilityManager
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private val KANAL = "com.dominik.dns_locker/native"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, KANAL).setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "ziskajStav" -> {
+                              val rezim = Settings.Global.getString(contentResolver, "private_dns_mode") ?: "opportunistic"
+                              val host = Settings.Global.getString(contentResolver, "private_dns_specifier") ?: ""
+                              val zostava = Casovac.zistiZostavajuciCas(this)
+                              val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+
+                              result.success(mapOf(
+                                  "rezim" to rezim,
+                                  "host" to host,
+                                  "zostavaMs" to zostava,
+                                  "pristupnost" to jePristupnostZapnuta(),
+                                  "bateria" to pm.isIgnoringBatteryOptimizations(packageName),
+                                  "autostart" to jeAutostartZapnuty()
+                              ))
+                          }
+                          "spustiZamok" -> {
+                              val ms = (call.argument<Number>("trvanieMs"))?.toLong() ?: 0L
+                              Casovac.spustiZamok(this, ms)
+                              result.success(true)
+                          }
+                          "otvorDns" -> {
+                              otvorBezpecne(listOf(
+                                  Intent("android.settings.PRIVATE_DNS_SETTINGS"),
+                                  Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                                  Intent(Settings.ACTION_SETTINGS)
+                              ))
+                              result.success(true)
+                          }
+                          "otvorPristupnost" -> {
+                              otvorBezpecne(listOf(
+                                  Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                                  Intent(Settings.ACTION_SETTINGS)
+                              ))
+                              result.success(true)
+                          }
+                          "otvorBateriu" -> {
+                              val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                  data = Uri.parse("package:$packageName")
+                              }
+                              otvorBezpecne(listOf(
+                                  i,
+                                  Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                  Intent(Settings.ACTION_SETTINGS)
+                              ))
+                              result.success(true)
+                          }
+                          "otvorAutostart" -> {
+                              val miui = Intent().apply {
+                                  component = ComponentName(
+                                      "com.miui.securitycenter",
+                                      "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                                  )
+                              }
+                              val detail = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                  data = Uri.parse("package:$packageName")
+                              }
+                              otvorBezpecne(listOf(miui, detail, Intent(Settings.ACTION_SETTINGS)))
+                              result.success(true)
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
+              }
+
+              private fun otvorBezpecne(zoznam: List<Intent>) {
+                  for (i in zoznam) {
+                      try {
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          startActivity(i)
+                          return
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              private fun jePristupnostZapnuta(): Boolean {
+                  if (BlokatorSluzba.bezi) return true
+                  try {
+                      val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+                      for (info in am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+                          if (info.resolveInfo?.serviceInfo?.packageName == packageName || info.id.contains(packageName, true)) return true
+                      }
+                  } catch (_: Exception) {}
+                  val zapnute = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+                  val splitter = TextUtils.SimpleStringSplitter(':')
+                  splitter.setString(zapnute)
+                  while (splitter.hasNext()) {
+                      if (splitter.next().contains(packageName, true)) return true
+                  }
+                  return false
+              }
+
+              private fun jeAutostartZapnuty(): Boolean {
+                  return try {
+                      val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+                      val m = AppOpsManager::class.java.getMethod(
+                          "checkOpNoThrow",
+                          Int::class.javaPrimitiveType,
+                          Int::class.javaPrimitiveType,
+                          String::class.java
+                      )
+                      (m.invoke(ops, 10008, Process.myUid(), packageName) as Int) == AppOpsManager.MODE_ALLOWED
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+          }""")
+
+          zapis(f"{PROJEKT}/lib/main.dart", f"""import 'dart:async';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          void main() {{
+            WidgetsFlutterBinding.ensureInitialized();
+            runApp(const DnsLockerApp());
+          }}
+
+          class DnsLockerApp extends StatefulWidget {{
+            const DnsLockerApp({{super.key}});
+
+            @override
+            State<DnsLockerApp> createState() => _DnsLockerAppState();
+          }}
+
+          class _DnsLockerAppState extends State<DnsLockerApp> {{
+            bool _tmavyRezim = false;
+            String _jazyk = 'sk';
+
+            @override
+            Widget build(BuildContext context) {{
+              final svetlaTema = ThemeData(
+                useMaterial3: true,
+                brightness: Brightness.light,
+                scaffoldBackgroundColor: const Color(0xFFF4F5F7),
+                colorScheme: const ColorScheme.light(
+                  primary: Color(0xFF1F2937),
+                  onPrimary: Colors.white,
+                  secondary: Color(0xFF4B5563),
+                  onSecondary: Colors.white,
+                  surface: Colors.white,
+                  onSurface: Color(0xFF111827),
+                  outline: Color(0xFFD1D5DB),
+                ),
+                appBarTheme: const AppBarTheme(
+                  backgroundColor: Color(0xFFF4F5F7),
+                  foregroundColor: Color(0xFF111827),
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                ),
+                cardTheme: CardThemeData(
+                  color: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                ),
+              );
+
+              final tmavaTema = ThemeData(
+                useMaterial3: true,
+                brightness: Brightness.dark,
+                scaffoldBackgroundColor: const Color(0xFF121316),
+                colorScheme: const ColorScheme.dark(
+                  primary: Color(0xFFE5E7EB),
+                  onPrimary: Color(0xFF111827),
+                  secondary: Color(0xFF9CA3AF),
+                  onSecondary: Color(0xFF111827),
+                  surface: Color(0xFF1C1E22),
+                  onSurface: Color(0xFFF3F4F6),
+                  outline: Color(0xFF374151),
+                ),
+                appBarTheme: const AppBarTheme(
+                  backgroundColor: Color(0xFF121316),
+                  foregroundColor: Color(0xFFF3F4F6),
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                ),
+                cardTheme: CardThemeData(
+                  color: const Color(0xFF1C1E22),
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Color(0xFF2D3139)),
+                  ),
+                ),
+              );
+
+              return MaterialApp(
+                title: 'DNS Locker',
+                debugShowCheckedModeBanner: false,
+                theme: _tmavyRezim ? tmavaTema : svetlaTema,
+                home: HlavnaObrazovka(
+                  jazyk: _jazyk,
+                  tmavyRezim: _tmavyRezim,
+                  priZmeneTemy: (v) => setState(() => _tmavyRezim = v),
+                  priZmeneJazyka: (v) => setState(() => _jazyk = v),
+                ),
+              );
+            }}
+          }}
+
+          class HlavnaObrazovka extends StatefulWidget {{
+            final String jazyk;
+            final bool tmavyRezim;
+            final ValueChanged<bool> priZmeneTemy;
+            final ValueChanged<String> priZmeneJazyka;
+
+            const HlavnaObrazovka({{
+              super.key,
+              required this.jazyk,
+              required this.tmavyRezim,
+              required this.priZmeneTemy,
+              required this.priZmeneJazyka,
+            }});
+
+            @override
+            State<HlavnaObrazovka> createState() => _HlavnaObrazovkaState();
+          }}
+
+          class _HlavnaObrazovkaState extends State<HlavnaObrazovka> with WidgetsBindingObserver {{
+            static const _kanal = MethodChannel('com.dominik.dns_locker/native');
+
+            String _rezim = 'opportunistic';
+            String _host = '';
+            bool _pristupnost = false;
+            bool _bateria = false;
+            bool _autostart = false;
+
+            DateTime? _vybranyDatum;
+            final ValueNotifier<int> _zostavaMs = ValueNotifier<int>(0);
+            Timer? _tikac;
+
+            bool get sk => widget.jazyk == 'sk';
+
+            @override
+            void initState() {{
+              super.initState();
+              WidgetsBinding.instance.addObserver(this);
+              _obnov();
+              _tikac = Timer.periodic(const Duration(seconds: 1), (_) {{
+                if (_zostavaMs.value > 0) {{
+                  final dalsi = _zostavaMs.value - 1000;
+                  if (dalsi <= 0) {{
+                    _zostavaMs.value = 0;
+                    _obnov();
+                  }} else {{
+                    _zostavaMs.value = dalsi;
+                  }}
+                }}
+              }});
+            }}
+
+            @override
+            void dispose() {{
+              WidgetsBinding.instance.removeObserver(this);
+              _tikac?.cancel();
+              _zostavaMs.dispose();
+              super.dispose();
+            }}
+
+            @override
+            void didChangeAppLifecycleState(AppLifecycleState state) {{
+              if (state == AppLifecycleState.resumed) _obnov();
+            }}
+
+            Future<void> _obnov() async {{
+              try {{
+                final res = await _kanal.invokeMapMethod<String, dynamic>('ziskajStav');
+                if (res != null && mounted) {{
+                  setState(() {{
+                    _rezim = (res['rezim'] ?? 'opportunistic').toString();
+                    _host = (res['host'] ?? '').toString();
+                    _pristupnost = res['pristupnost'] == true;
+                    _bateria = res['bateria'] == true;
+                    _autostart = res['autostart'] == true;
+                  }});
+                  _zostavaMs.value = (res['zostavaMs'] as num?)?.toInt() ?? 0;
+                }}
+              }} catch (_) {{}}
+            }}
+
+            Future<void> _vyberDatum() async {{
+              final teraz = DateTime.now();
+              final d = await showDatePicker(
+                context: context,
+                initialDate: _vybranyDatum ?? teraz.add(const Duration(days: 1)),
+                firstDate: teraz,
+                lastDate: teraz.add(const Duration(days: 3650)),
+              );
+              if (d == null || !mounted) return;
+              final c = await showTimePicker(
+                context: context,
+                initialTime: TimeOfDay.fromDateTime(_vybranyDatum ?? teraz.add(const Duration(hours: 1))),
+              );
+              if (c == null || !mounted) return;
+              setState(() => _vybranyDatum = DateTime(d.year, d.month, d.day, c.hour, c.minute));
+            }}
+
+            Future<void> _zamknut() async {{
+              if (!_pristupnost) {{
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text(sk ? 'Najprv zapni Službu prístupnosti (1. položka).' : 'Enable Accessibility Service first.'),
+                ));
+                return;
+              }}
+              if (_vybranyDatum == null || !_vybranyDatum!.isAfter(DateTime.now())) {{
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text(sk ? 'Vyber budúci dátum a čas.' : 'Select a future date and time.'),
+                ));
+                return;
+              }}
+
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text(sk ? 'Zamknúť nastavenia DNS?' : 'Lock DNS settings?'),
+                  content: Text(sk
+                      ? 'Do zvoleného dátumu nebude možné otvoriť nastavenia Súkromného DNS.'
+                      : 'Private DNS settings will be blocked until the selected date.'),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(sk ? 'Zrušiť' : 'Cancel')),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(sk ? 'Zamknúť' : 'Lock')),
+                  ],
+                ),
+              );
+
+              if (ok == true) {{
+                final ms = _vybranyDatum!.difference(DateTime.now()).inMilliseconds;
+                await _kanal.invokeMethod('spustiZamok', {{'trvanieMs': ms}});
+                await _obnov();
+              }}
+            }}
+
+            String _formatCas(int ms) {{
+              final sek = ms ~/ 1000;
+              final d = sek ~/ 86400;
+              final h = (sek % 86400) ~/ 3600;
+              final m = (sek % 3600) ~/ 60;
+              final s = sek % 60;
+              final hh = h.toString().padLeft(2, '0');
+              final mm = m.toString().padLeft(2, '0');
+              final ss = s.toString().padLeft(2, '0');
+              return d > 0 ? '${{d}}d $hh:$mm:$ss' : '$hh:$mm:$ss';
+            }}
+
+            @override
+            Widget build(BuildContext context) {{
+              final cs = Theme.of(context).colorScheme;
+              final vlastneDns = _rezim == 'hostname' && _host.isNotEmpty;
+
+              return Scaffold(
+                appBar: AppBar(
+                  title: const Text('DNS Locker', style: TextStyle(fontWeight: FontWeight.w700)),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.settings_outlined),
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => NastaveniaObrazovka(
+                            jazyk: widget.jazyk,
+                            tmavyRezim: widget.tmavyRezim,
+                            priZmeneTemy: widget.priZmeneTemy,
+                            priZmeneJazyka: widget.priZmeneJazyka,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                body: RefreshIndicator(
+                  onRefresh: _obnov,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    vlastneDns ? Icons.verified_user_outlined : Icons.dns_outlined,
+                                    color: vlastneDns ? const Color(0xFF16A34A) : cs.onSurface,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      vlastneDns
+                                          ? (sk ? 'Súkromné DNS aktívne' : 'Private DNS Active')
+                                          : (_rezim == 'off'
+                                              ? (sk ? 'Súkromné DNS vypnuté' : 'Private DNS Off')
+                                              : (sk ? 'Automatické DNS' : 'Automatic DNS')),
+                                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (vlastneDns) ...[
+                                const SizedBox(height: 6),
+                                Text(_host, style: TextStyle(color: cs.secondary, fontSize: 13)),
+                              ],
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: () => _kanal.invokeMethod('otvorDns'),
+                                icon: const Icon(Icons.open_in_new, size: 18),
+                                label: Text(sk ? 'Otvoriť nastavenia DNS v mobile' : 'Open DNS settings'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _zostavaMs,
+                            builder: (context, zostava, _) {{
+                              if (zostava > 0) {{
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.lock_outline, size: 20),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          sk ? 'Zámok DNS je aktívny' : 'DNS Lock is Active',
+                                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      _formatCas(zostava),
+                                      style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+                                    ),
+                                  ],
+                                );
+                              }}
+
+                              final d = _vybranyDatum;
+                              final datumText = d == null
+                                  ? (sk ? 'Vybrať dátum a čas' : 'Select date and time')
+                                  : '${{d.day.toString().padLeft(2, '0')}}.${{d.month.toString().padLeft(2, '0')}}.${{d.year}}  ${{d.hour.toString().padLeft(2, '0')}}:${{d.minute.toString().padLeft(2, '0')}}';
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    sk ? 'Zamknúť zmeny DNS do dátumu:' : 'Lock DNS changes until:',
+                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  OutlinedButton.icon(
+                                    onPressed: _vyberDatum,
+                                    icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                                    label: Text(datumText),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  FilledButton.icon(
+                                    onPressed: _zamknut,
+                                    icon: const Icon(Icons.lock_outline),
+                                    label: Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 12),
+                                      child: Text(
+                                        sk ? 'ZAMKNÚŤ DNS' : 'LOCK DNS',
+                                        style: const TextStyle(fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }},
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4, bottom: 8),
+                        child: Text(
+                          sk ? 'Povolenia a stav' : 'Permissions & Status',
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: cs.secondary),
+                        ),
+                      ),
+                      _kartaPovolenia(
+                        sk ? '1. Služba prístupnosti (Potrebné)' : '1. Accessibility Service (Required)',
+                        sk ? 'Zatvára okno Súkromného DNS počas zámku.' : 'Closes Private DNS settings while locked.',
+                        _pristupnost,
+                        () => _kanal.invokeMethod('otvorPristupnost'),
+                      ),
+                      const SizedBox(height: 8),
+                      _kartaPovolenia(
+                        sk ? '2. Bez obmedzenia batérie (Voliteľné)' : '2. Unrestricted Battery (Optional)',
+                        sk ? 'Zabráni systému uspať ochranu na pozadí.' : 'Prevents system from killing service.',
+                        _bateria,
+                        () => _kanal.invokeMethod('otvorBateriu'),
+                      ),
+                      const SizedBox(height: 8),
+                      _kartaPovolenia(
+                        sk ? '3. Automatické spustenie (Voliteľné)' : '3. Auto-start (Optional)',
+                        sk ? 'Spustí ochranu automaticky po reštarte mobilu.' : 'Starts protection after reboot.',
+                        _autostart,
+                        () => _kanal.invokeMethod('otvorAutostart'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }}
+
+            Widget _kartaPovolenia(String nadpis, String popis, bool zapnute, VoidCallback klik) {{
+              final cs = Theme.of(context).colorScheme;
+              return Card(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: klik,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(nadpis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                              const SizedBox(height: 4),
+                              Text(popis, style: TextStyle(fontSize: 12, color: cs.secondary)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: zapnute
+                                ? const Color(0xFF16A34A).withOpacity(0.14)
+                                : cs.onSurface.withOpacity(0.07),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            zapnute ? (sk ? 'Zapnuté' : 'Enabled') : (sk ? 'Nie je zapnuté' : 'Not enabled'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: zapnute ? const Color(0xFF16A34A) : cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }}
+          }}
+
+          class NastaveniaObrazovka extends StatelessWidget {{
+            final String jazyk;
+            final bool tmavyRezim;
+            final ValueChanged<bool> priZmeneTemy;
+            final ValueChanged<String> priZmeneJazyka;
+
+            const NastaveniaObrazovka({{
+              super.key,
+              required this.jazyk,
+              required this.tmavyRezim,
+              required this.priZmeneTemy,
+              required this.priZmeneJazyka,
+            }});
+
+            @override
+            Widget build(BuildContext context) {{
+              final sk = jazyk == 'sk';
+              return Scaffold(
+                appBar: AppBar(title: Text(sk ? 'Nastavenia' : 'Settings')),
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Card(
+                      child: SwitchListTile(
+                        title: Text(sk ? 'Tmavý režim' : 'Dark Mode'),
+                        value: tmavyRezim,
+                        onChanged: priZmeneTemy,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Card(
+                      child: ListTile(
+                        title: Text(sk ? 'Jazyk aplikácie' : 'Language'),
+                        trailing: DropdownButton<String>(
+                          value: jazyk,
+                          underline: const SizedBox(),
+                          items: const [
+                            DropdownMenuItem(value: 'sk', child: Text('Slovenčina')),
+                            DropdownMenuItem(value: 'en', child: Text('English')),
+                          ],
+                          onChanged: (v) {{
+                            if (v != null) priZmeneJazyka(v);
+                          }},
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Card(
+                      child: Column(
+                        children: [
+                          ListTile(title: Text(sk ? 'Verzia' : 'Version'), trailing: const Text('{VERZIA}')),
+                          const Divider(height: 1),
+                          ListTile(title: Text(sk ? 'Dátum vytvorenia' : 'Build Date'), trailing: const Text('{DATUM}')),
+                          const Divider(height: 1),
+                          ListTile(title: Text(sk ? 'Autor' : 'Author'), trailing: const Text('{AUTOR}')),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }}
+          }}""")
+          EOF
+
+          keytool -genkeypair -v -keystore dns_locker/android/app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias dnslocker -storepass DnsLocker2026! -keypass DnsLocker2026! -dname "CN=DNS Locker, O=App, C=SK"
+          cd dns_locker
+          flutter pub get
+          flutter build apk --release
+
+      - name: Nahratie APK do Artifacts
+        uses: actions/upload-artifact@v5
         with:
-          name: DNS-Locker-APK
+          name: DNS-Locker-v1.0.5
           path: dns_locker/build/app/outputs/flutter-apk/app-release.apk
 
-      - name: Publish Release
+      - name: Vydanie v1.0.5 do Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.5
