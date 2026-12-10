@@ -1,7 +1,7 @@
 {
-  "version": "1.0.4",
-  "build_number": 6,
-  "build_date": "09.12.2026",
+  "version": "1.0.6",
+  "build_number": 9,
+  "build_date": "10.12.2026",
   "author": "Dominik Kočiš",
   "repo": "dmodingsk-official/dns-locker"
 }

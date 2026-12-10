@@ -16,10 +16,15 @@ class AppStrings {
       'remaining': 'Zostávajúci čas zámku:',
       'extend_1d': '+1 deň',
       'extend_7d': '+7 dní',
-      'auto_lock_note': 'Počas zámku je automaticky blokované Súkromné DNS v systéme.',
+      'auto_lock_note': 'Počas zámku je blokované Súkromné DNS, DNS Locker Ochrana aj tvoje pridané okná.',
+      'custom_windows_title': 'Blokovať ľubovoľné okno',
+      'custom_windows_desc': 'Zadaj presný názov okna alebo aplikácie, ktoré sa má počas zámku okamžite zavrieť.',
+      'custom_window_hint': 'Napr. Možnosti pre vývojárov, VPN, Info...',
+      'add_window_btn': 'Pridať',
+      'no_custom_windows': 'Zatiaľ nie sú pridané žiadne vlastné okná.',
       'perms_title': 'Povolenia a stav',
       'p1_title': 'Služba prístupnosti (Potrebné)',
-      'p1_desc': 'Automaticky zatvára Súkromné DNS počas aktívneho zámku.',
+      'p1_desc': 'Automaticky zatvára Súkromné DNS, DNS Locker Ochranu a blokované okná počas zámku.',
       'p2_title': 'Bez obmedzenia batérie (Voliteľné)',
       'p2_desc': 'Zabráni systému uspať DNS Locker na pozadí.',
       'p3_title': 'Správca zariadenia (Voliteľné)',
@@ -29,7 +34,7 @@ class AppStrings {
       'state_on': 'Zapnuté',
       'state_off': 'Nie je zapnuté',
       'warn_title': 'Potvrdiť uzamknutie?',
-      'warn_body': 'Až do vypršania odpočtu bude prístup k Súkromnému DNS automaticky blokovaný.',
+      'warn_body': 'Až do vypršania odpočtu budú Súkromné DNS, DNS Locker Ochrana aj pridané okná automaticky blokované.',
       'cancel': 'Zrušiť',
       'confirm': 'Áno, zamknúť',
       'settings': 'Nastavenia',
@@ -41,7 +46,7 @@ class AppStrings {
       'unknown_command': 'Neznámy príkaz',
       'check_update': 'Skontrolovať aktualizácie',
       'check_update_desc': 'Automaticky stiahnuť a nainštalovať novú verziu z GitHubu',
-      'up_to_date': 'Máš najnovšiu verziu (1.0.4).',
+      'up_to_date': 'Máš najnovšiu verziu (1.0.6).',
       'update_available': 'Dostupná nová verzia',
       'install_now': 'Aktualizovať teraz',
       'open_browser': 'Otvoriť v prehliadači',
@@ -70,10 +75,15 @@ class AppStrings {
       'remaining': 'Time remaining:',
       'extend_1d': '+1 day',
       'extend_7d': '+7 days',
-      'auto_lock_note': 'Private DNS in Settings is automatically blocked while locked.',
+      'auto_lock_note': 'Private DNS, DNS Locker Protection, and your custom windows are blocked while locked.',
+      'custom_windows_title': 'Block Any Custom Window',
+      'custom_windows_desc': 'Enter the exact title of any window or app to close automatically while locked.',
+      'custom_window_hint': 'E.g. Developer options, VPN, App info...',
+      'add_window_btn': 'Add',
+      'no_custom_windows': 'No custom windows added yet.',
       'perms_title': 'Permissions & Status',
       'p1_title': 'Accessibility Service (Required)',
-      'p1_desc': 'Automatically closes Private DNS while lock is active.',
+      'p1_desc': 'Automatically closes Private DNS, DNS Locker Protection, and custom blocked windows.',
       'p2_title': 'Ignore Battery Optimization (Optional)',
       'p2_desc': 'Prevents the OS from stopping DNS Locker in the background.',
       'p3_title': 'Device Admin (Optional)',
@@ -83,7 +93,7 @@ class AppStrings {
       'state_on': 'Enabled',
       'state_off': 'Not enabled',
       'warn_title': 'Confirm Lock?',
-      'warn_body': 'Until the countdown ends, Private DNS settings are automatically blocked.',
+      'warn_body': 'Until the countdown ends, Private DNS, DNS Locker Protection, and custom windows are blocked.',
       'cancel': 'Cancel',
       'confirm': 'Yes, Lock',
       'settings': 'Settings',
@@ -95,7 +105,7 @@ class AppStrings {
       'unknown_command': 'Unknown command',
       'check_update': 'Check for Updates',
       'check_update_desc': 'Automatically download and install new version from GitHub',
-      'up_to_date': 'You have the latest version (1.0.4).',
+      'up_to_date': 'You have the latest version (1.0.6).',
       'update_available': 'New Version Available',
       'install_now': 'Update Now',
       'open_browser': 'Open in Browser',
@@ -113,7 +123,7 @@ class AppStrings {
   static String get(String lang, String key) => data[lang]?[key] ?? data['sk']![key] ?? data['en']![key]!;
 }
 
-const String kAppVersion = '1.0.4';
-const String kBuildDate = '09.12.2026';
+const String kAppVersion = '1.0.6';
+const String kBuildDate = '10.12.2026';
 const String kAuthor = 'Dominik Kočiš';
 const String kGithubRepo = 'dmodingsk-official/dns-locker';

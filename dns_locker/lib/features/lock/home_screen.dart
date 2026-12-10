@@ -37,6 +37,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ValueNotifier<Duration> _remainingNotifier = ValueNotifier<Duration>(Duration.zero);
   final ValueNotifier<_SystemDnsState> _sysDnsNotifier =
       ValueNotifier<_SystemDnsState>(const _SystemDnsState('opportunistic', ''));
+  final TextEditingController _customWindowController = TextEditingController();
 
   DateTime? _selectedDate;
   bool _isLocked = false;
@@ -47,6 +48,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _batteryOk = false;
   bool _adminOk = false;
   bool _autostartOk = false;
+  List<String> _customWindows = [];
 
   static const MethodChannel _channel = MethodChannel('com.dominik.dns_locker/native');
 
@@ -67,6 +69,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _dnsPollTimer?.cancel();
     _remainingNotifier.dispose();
     _sysDnsNotifier.dispose();
+    _customWindowController.dispose();
     super.dispose();
   }
 
@@ -98,6 +101,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final String sysHost = res['systemDnsHost'] ?? '';
         final int remainingMs = (res['remainingMs'] as num?)?.toInt() ?? 0;
         final bool shouldLock = remainingMs > 0;
+        final List<String> loadedWindows =
+            (res['customWindows'] as List?)?.map((e) => e.toString()).toList() ?? [];
 
         _sysDnsNotifier.value = _SystemDnsState(sysMode, sysHost);
 
@@ -106,6 +111,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _batteryOk = res['batteryOk'] ?? false;
           _adminOk = res['adminOk'] ?? false;
           _autostartOk = res['autostartOk'] ?? false;
+          _customWindows = loadedWindows;
           _isLocked = shouldLock;
         });
 
@@ -135,6 +141,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _remainingNotifier.value = current - const Duration(seconds: 1);
       }
     });
+  }
+
+  Future<void> _addCustomWindow() async {
+    if (_isLocked) return;
+    final text = _customWindowController.text.trim();
+    if (text.isEmpty) return;
+    if (!_customWindows.any((w) => w.toLowerCase() == text.toLowerCase())) {
+      final updated = [..._customWindows, text];
+      setState(() {
+        _customWindows = updated;
+        _customWindowController.clear();
+      });
+      await _channel.invokeMethod('setCustomWindows', {'windows': updated});
+    } else {
+      _customWindowController.clear();
+    }
+  }
+
+  Future<void> _removeCustomWindow(String item) async {
+    if (_isLocked) return;
+    final updated = _customWindows.where((w) => w != item).toList();
+    setState(() => _customWindows = updated);
+    await _channel.invokeMethod('setCustomWindows', {'windows': updated});
   }
 
   String _formatSystemDns(_SystemDnsState sys) {
@@ -348,7 +377,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.tonalIcon(
-                          onPressed: () => _channel.invokeMethod('openPrivateDnsSettings'),
+                          onPressed: _isLocked ? null : () => _channel.invokeMethod('openPrivateDnsSettings'),
                           icon: const Icon(Icons.open_in_new_rounded, size: 18),
                           label: Text(t('open_dns_btn')),
                         ),
@@ -440,6 +469,85 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
             ),
           ),
+          const SizedBox(height: 14),
+          Opacity(
+            opacity: _isLocked ? 0.45 : 1.0,
+            child: IgnorePointer(
+              ignoring: _isLocked,
+              child: Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  side: BorderSide(color: cs.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.block_rounded, color: cs.primary, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            t('custom_windows_title'),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        t('custom_windows_desc'),
+                        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _customWindowController,
+                              enabled: !_isLocked,
+                              onSubmitted: (_) => _addCustomWindow(),
+                              decoration: InputDecoration(
+                                hintText: t('custom_window_hint'),
+                                isDense: true,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            onPressed: _isLocked ? null : _addCustomWindow,
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: Text(t('add_window_btn')),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_customWindows.isEmpty)
+                        Text(
+                          t('no_custom_windows'),
+                          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                        )
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: _customWindows
+                              .map(
+                                (winTitle) => InputChip(
+                                  label: Text(winTitle),
+                                  onDeleted: _isLocked ? null : () => _removeCustomWindow(winTitle),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
           const SizedBox(height: 22),
           Text(t('perms_title'), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 10),
@@ -469,7 +577,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             desc: t('p2_desc'),
             active: _batteryOk,
             requiredPerm: false,
-            lockedGreyed: _isLocked,
+            lockedGreyed: _isLocked && _batteryOk,
             statusText: _batteryOk ? t('state_on') : t('state_off'),
             onTap: () => _channel.invokeMethod('openBattery'),
           ),
@@ -479,7 +587,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             desc: t('p4_desc'),
             active: _autostartOk,
             requiredPerm: false,
-            lockedGreyed: _isLocked,
+            lockedGreyed: _isLocked && _autostartOk,
             statusText: _autostartOk ? t('state_on') : t('state_off'),
             onTap: () => _channel.invokeMethod('openAutostart'),
           ),

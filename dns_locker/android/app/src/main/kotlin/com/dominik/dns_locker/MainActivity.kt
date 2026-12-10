@@ -51,6 +51,7 @@ class MainActivity : FlutterActivity() {
                     val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                     val admin = ComponentName(this, SimpleAdminReceiver::class.java)
                     val adminOk = dpm.isAdminActive(admin)
+                    val customWindows = MonotonicTimer.getCustomWindows(this)
 
                     result.success(mapOf(
                         "systemDnsMode" to dnsMode,
@@ -59,8 +60,14 @@ class MainActivity : FlutterActivity() {
                         "accOk" to accOk,
                         "batteryOk" to batteryOk,
                         "adminOk" to adminOk,
-                        "autostartOk" to autostartOk
+                        "autostartOk" to autostartOk,
+                        "customWindows" to customWindows
                     ))
+                }
+                "setCustomWindows" -> {
+                    val windows = call.argument<List<String>>("windows") ?: emptyList()
+                    MonotonicTimer.setCustomWindows(this, windows)
+                    result.success(true)
                 }
                 "startLock" -> {
                     val durationMs = (call.argument<Number>("durationMs"))?.toLong() ?: 0L

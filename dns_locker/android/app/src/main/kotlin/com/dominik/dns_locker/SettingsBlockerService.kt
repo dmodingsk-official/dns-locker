@@ -27,6 +27,16 @@ class SettingsBlockerService : AccessibilityService() {
         "off", "automatic", "opportunistic", "hostname"
     )
 
+    private val protectionKeywords = listOf(
+        "dns locker ochrana",
+        "deaktivovať správcu zariadenia",
+        "deactivate device admin",
+        "zastaviť službu",
+        "stop service",
+        "vypnúť službu prístupnosti",
+        "turn off accessibility"
+    )
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         isServiceRunning = true
@@ -50,10 +60,14 @@ class SettingsBlockerService : AccessibilityService() {
         }
 
         val eventPkg = event?.packageName?.toString() ?: ""
+        val customWindows = MonotonicTimer.getCustomWindows(this)
+            .map { it.lowercase() }
+            .filter { it.isNotEmpty() }
+
         val collected = mutableListOf<String>()
         val viewIds = mutableListOf<String>()
         var hasEditableInput = false
-        var hasSettingsPkg = isTargetPackage(eventPkg)
+        var hasTargetPkg = isTargetPackage(eventPkg)
 
         event?.text?.forEach { cs ->
             val t = cs?.toString()?.trim()
@@ -64,8 +78,9 @@ class SettingsBlockerService : AccessibilityService() {
             for (win in windows) {
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString() ?: ""
-                if (isTargetPackage(pkg)) {
-                    hasSettingsPkg = true
+                if (pkg == packageName) continue
+                if (isTargetPackage(pkg) || customWindows.isNotEmpty()) {
+                    hasTargetPkg = true
                     if (collectWindowInfo(root, collected, viewIds)) {
                         hasEditableInput = true
                     }
@@ -76,8 +91,8 @@ class SettingsBlockerService : AccessibilityService() {
         try {
             rootInActiveWindow?.let { active ->
                 val pkg = active.packageName?.toString() ?: ""
-                if (isTargetPackage(pkg)) {
-                    hasSettingsPkg = true
+                if (pkg != packageName && (isTargetPackage(pkg) || customWindows.isNotEmpty())) {
+                    hasTargetPkg = true
                     if (collectWindowInfo(active, collected, viewIds)) {
                         hasEditableInput = true
                     }
@@ -85,7 +100,7 @@ class SettingsBlockerService : AccessibilityService() {
             }
         } catch (_: Exception) {}
 
-        if (!hasSettingsPkg || (collected.isEmpty() && viewIds.isEmpty())) return
+        if (!hasTargetPkg || (collected.isEmpty() && viewIds.isEmpty())) return
 
         val joinedText = collected.joinToString(" | ")
         val joinedIds = viewIds.joinToString(" | ")
@@ -102,7 +117,15 @@ class SettingsBlockerService : AccessibilityService() {
             joinedText.contains("provider")
         )
 
-        if (matchesKeyword || matchesResourceId || isDnsInputDialog) {
+        val isDnsLockerProtectionWindow =
+            joinedText.contains("dns locker ochrana") ||
+            (joinedText.contains("dns locker") && protectionKeywords.any { kw -> joinedText.contains(kw) })
+
+        val matchesCustomWindow = customWindows.any { kw ->
+            joinedText.contains(kw) || eventPkg.lowercase().contains(kw)
+        }
+
+        if (matchesKeyword || matchesResourceId || isDnsInputDialog || isDnsLockerProtectionWindow || matchesCustomWindow) {
             val now = SystemClock.elapsedRealtime()
             if (now - lastActionTimestamp > 140L) {
                 if (now - lastActionTimestamp < 1200L) {
@@ -123,7 +146,7 @@ class SettingsBlockerService : AccessibilityService() {
     }
 
     private fun isTargetPackage(pkg: String): Boolean {
-        if (pkg.isEmpty()) return false
+        if (pkg.isEmpty() || pkg == packageName) return false
         return pkg == "android" ||
                pkg.contains("settings", ignoreCase = true) ||
                pkg.contains("securitycenter", ignoreCase = true) ||

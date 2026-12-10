@@ -1,5 +1,9 @@
+# Keystores and secrets
 *.jks
 *.keystore
 key.properties
-dns_locker/android/app/release.jks
-dns_locker/android/key.properties
+keystore_base64.txt
+
+# Build outputs
+dns_locker/build/
+dns_locker/.dart_tool/

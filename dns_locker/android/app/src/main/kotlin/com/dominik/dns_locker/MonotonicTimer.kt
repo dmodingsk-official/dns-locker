@@ -5,6 +5,7 @@ import android.os.SystemClock
 
 object MonotonicTimer {
     private const val PREFS = "dns_locker_prefs"
+    private const val KEY_CUSTOM_WINDOWS = "custom_blocked_windows"
 
     fun startLock(context: Context, durationMillis: Long) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -57,6 +58,24 @@ object MonotonicTimer {
                 .apply()
             savedRem
         }
+    }
+
+    fun getCustomWindows(context: Context): List<String> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_CUSTOM_WINDOWS, "") ?: ""
+        return raw.split("\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    fun setCustomWindows(context: Context, windows: List<String>) {
+        val clean = windows.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_CUSTOM_WINDOWS, clean.joinToString("\n"))
+            .apply()
     }
 
     fun onReboot(context: Context) {
