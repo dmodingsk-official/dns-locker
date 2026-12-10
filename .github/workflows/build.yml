@@ -25,6 +25,7 @@ jobs:
 
       - name: Generovanie a build DNS Locker v1.0.5
         run: |
+          rm -rf dns_locker
           python3 - << 'EOF'
           import os, re, subprocess
 
@@ -53,7 +54,7 @@ jobs:
               gradle = f.read()
 
           podpis = """signingConfigs {
-              create("release") {
+              maybeCreate("release").apply {
                   keyAlias = "dnslocker"
                   keyPassword = "DnsLocker2026!"
                   storeFile = file("release.jks")
