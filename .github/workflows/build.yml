@@ -1,0 +1,59 @@
+name: Vytvorenie DNS Locker APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stiahnutie repozitára
+        uses: actions/checkout@v4
+
+      - name: Nastavenie Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Nastavenie Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Vytvorenie projektu
+        run: python3 generuj.py
+
+      - name: Podpisový kľúč
+        run: |
+          if [ ! -f release.jks ]; then
+            keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias dnslocker -storepass DnsLocker2026! -keypass DnsLocker2026! -dname "CN=DNS Locker, O=App, C=SK"
+          fi
+          cp release.jks dns_locker/android/app/release.jks
+
+      - name: Kompilácia APK
+        working-directory: dns_locker
+        run: flutter build apk --release
+
+      - name: Uloženie štruktúry do repozitára
+        run: |
+          rm -rf dns_locker/build dns_locker/.dart_tool
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "DNS Locker v1.0.5"
+            git push
+          fi
+
+      - name: Vydanie v1.0.5
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.5
+          name: DNS Locker v1.0.5
+          files: dns_locker/build/app/outputs/flutter-apk/app-release.apk
