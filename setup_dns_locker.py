@@ -10,9 +10,9 @@ PACKAGE_NAME = "com.dominik.dns_locker"
 GITHUB_REPO = "dmodingsk-official/dns-locker"
 
 VERSION_DATA = {
-    "version": "1.0.4",
-    "build_number": 6,
-    "build_date": "09.12.2026",
+    "version": "1.0.6",
+    "build_number": 9,
+    "build_date": "10.12.2026",
     "author": "Dominik Kočiš",
     "repo": GITHUB_REPO,
 }
@@ -31,21 +31,11 @@ def clean_old_clutter() -> None:
         shutil.rmtree(nested)
         print("[CLEAN] Odstránený duplicitný priečinok dns_locker/dns_locker")
 
-    for old_name in ["organize_repo.py", "fix_blocker_and_build.py", "patch_repo.py", "release.jks"]:
-        old_path = os.path.join(ROOT, old_name)
+    for old_script in ["organize_repo.py", "fix_blocker_and_build.py", "patch_repo.py"]:
+        old_path = os.path.join(ROOT, old_script)
         if os.path.exists(old_path):
             os.remove(old_path)
-            print(f"[CLEAN] Odstránený súbor {old_name}")
-
-
-def write_repo_gitignore() -> None:
-    gitignore = """*.jks
-*.keystore
-key.properties
-dns_locker/android/app/release.jks
-dns_locker/android/key.properties
-"""
-    write_file(os.path.join(ROOT, ".gitignore"), gitignore)
+            print(f"[CLEAN] Odstránený starý skript {old_script}")
 
 
 def ensure_flutter_project() -> None:
@@ -74,6 +64,20 @@ def ensure_flutter_project() -> None:
     print(f"[OK] dns_locker/pubspec.yaml -> {ver}+{bnum}")
 
 
+def write_gitignore() -> None:
+    gitignore = """# Keystores and secrets
+*.jks
+*.keystore
+key.properties
+keystore_base64.txt
+
+# Build outputs
+dns_locker/build/
+dns_locker/.dart_tool/
+"""
+    write_file(os.path.join(ROOT, ".gitignore"), gitignore)
+
+
 def write_gradle_config() -> None:
     gradle_kts = os.path.join(APP_DIR, "android/app/build.gradle.kts")
     if not os.path.exists(gradle_kts):
@@ -82,8 +86,8 @@ def write_gradle_config() -> None:
     with open(gradle_kts, "r", encoding="utf-8") as f:
         gradle = f.read()
 
-    if "keystoreProperties" not in gradle:
-        props_header = """import java.util.Properties
+    if "import java.util.Properties" not in gradle:
+        header = """import java.util.Properties
 import java.io.FileInputStream
 
 val keystoreProperties = Properties()
@@ -93,16 +97,15 @@ if (keystorePropertiesFile.exists()) {
 }
 
 """
-        gradle = props_header + gradle
+        gradle = header + gradle
 
     if 'create("release")' not in gradle:
         signing_block = """signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties.getProperty("keyAlias") ?: "dnslocker"
-            keyPassword = keystoreProperties.getProperty("keyPassword") ?: ""
-            val storeFileName = keystoreProperties.getProperty("storeFile") ?: "release.jks"
-            storeFile = file(storeFileName)
-            storePassword = keystoreProperties.getProperty("storePassword") ?: ""
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+            storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+            storePassword = keystoreProperties.getProperty("storePassword")
         }
     }
 
@@ -241,7 +244,7 @@ def write_android_sources() -> None:
     strings_xml = """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DNS Locker</string>
-    <string name="acc_desc">Automaticky zatvára nastavenia Súkromného DNS počas aktívneho zámku.</string>
+    <string name="acc_desc">Automaticky zatvára Súkromné DNS, DNS Locker Ochranu a vlastné blokované okná počas aktívneho zámku.</string>
     <string name="admin_desc">Voliteľná ochrana proti odinštalovaniu aplikácie DNS Locker počas aktívneho časovača.</string>
 </resources>
 """
@@ -254,6 +257,7 @@ import android.os.SystemClock
 
 object MonotonicTimer {{
     private const val PREFS = "dns_locker_prefs"
+    private const val KEY_CUSTOM_WINDOWS = "custom_blocked_windows"
 
     fun startLock(context: Context, durationMillis: Long) {{
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -306,6 +310,24 @@ object MonotonicTimer {{
                 .apply()
             savedRem
         }}
+    }}
+
+    fun getCustomWindows(context: Context): List<String> {{
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_CUSTOM_WINDOWS, "") ?: ""
+        return raw.split("\\n")
+            .map {{ it.trim() }}
+            .filter {{ it.isNotEmpty() }}
+    }}
+
+    fun setCustomWindows(context: Context, windows: List<String>) {{
+        val clean = windows.map {{ it.trim() }}
+            .filter {{ it.isNotEmpty() }}
+            .distinct()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_CUSTOM_WINDOWS, clean.joinToString("\\n"))
+            .apply()
     }}
 
     fun onReboot(context: Context) {{
@@ -391,6 +413,16 @@ class SettingsBlockerService : AccessibilityService() {{
         "off", "automatic", "opportunistic", "hostname"
     )
 
+    private val protectionKeywords = listOf(
+        "dns locker ochrana",
+        "deaktivovať správcu zariadenia",
+        "deactivate device admin",
+        "zastaviť službu",
+        "stop service",
+        "vypnúť službu prístupnosti",
+        "turn off accessibility"
+    )
+
     override fun onServiceConnected() {{
         super.onServiceConnected()
         isServiceRunning = true
@@ -414,10 +446,14 @@ class SettingsBlockerService : AccessibilityService() {{
         }}
 
         val eventPkg = event?.packageName?.toString() ?: ""
+        val customWindows = MonotonicTimer.getCustomWindows(this)
+            .map {{ it.lowercase() }}
+            .filter {{ it.isNotEmpty() }}
+
         val collected = mutableListOf<String>()
         val viewIds = mutableListOf<String>()
         var hasEditableInput = false
-        var hasSettingsPkg = isTargetPackage(eventPkg)
+        var hasTargetPkg = isTargetPackage(eventPkg)
 
         event?.text?.forEach {{ cs ->
             val t = cs?.toString()?.trim()
@@ -428,8 +464,9 @@ class SettingsBlockerService : AccessibilityService() {{
             for (win in windows) {{
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString() ?: ""
-                if (isTargetPackage(pkg)) {{
-                    hasSettingsPkg = true
+                if (pkg == packageName) continue
+                if (isTargetPackage(pkg) || customWindows.isNotEmpty()) {{
+                    hasTargetPkg = true
                     if (collectWindowInfo(root, collected, viewIds)) {{
                         hasEditableInput = true
                     }}
@@ -440,8 +477,8 @@ class SettingsBlockerService : AccessibilityService() {{
         try {{
             rootInActiveWindow?.let {{ active ->
                 val pkg = active.packageName?.toString() ?: ""
-                if (isTargetPackage(pkg)) {{
-                    hasSettingsPkg = true
+                if (pkg != packageName && (isTargetPackage(pkg) || customWindows.isNotEmpty())) {{
+                    hasTargetPkg = true
                     if (collectWindowInfo(active, collected, viewIds)) {{
                         hasEditableInput = true
                     }}
@@ -449,7 +486,7 @@ class SettingsBlockerService : AccessibilityService() {{
             }}
         }} catch (_: Exception) {{}}
 
-        if (!hasSettingsPkg || (collected.isEmpty() && viewIds.isEmpty())) return
+        if (!hasTargetPkg || (collected.isEmpty() && viewIds.isEmpty())) return
 
         val joinedText = collected.joinToString(" | ")
         val joinedIds = viewIds.joinToString(" | ")
@@ -466,7 +503,15 @@ class SettingsBlockerService : AccessibilityService() {{
             joinedText.contains("provider")
         )
 
-        if (matchesKeyword || matchesResourceId || isDnsInputDialog) {{
+        val isDnsLockerProtectionWindow =
+            joinedText.contains("dns locker ochrana") ||
+            (joinedText.contains("dns locker") && protectionKeywords.any {{ kw -> joinedText.contains(kw) }})
+
+        val matchesCustomWindow = customWindows.any {{ kw ->
+            joinedText.contains(kw) || eventPkg.lowercase().contains(kw)
+        }}
+
+        if (matchesKeyword || matchesResourceId || isDnsInputDialog || isDnsLockerProtectionWindow || matchesCustomWindow) {{
             val now = SystemClock.elapsedRealtime()
             if (now - lastActionTimestamp > 140L) {{
                 if (now - lastActionTimestamp < 1200L) {{
@@ -487,7 +532,7 @@ class SettingsBlockerService : AccessibilityService() {{
     }}
 
     private fun isTargetPackage(pkg: String): Boolean {{
-        if (pkg.isEmpty()) return false
+        if (pkg.isEmpty() || pkg == packageName) return false
         return pkg == "android" ||
                pkg.contains("settings", ignoreCase = true) ||
                pkg.contains("securitycenter", ignoreCase = true) ||
@@ -601,6 +646,7 @@ class MainActivity : FlutterActivity() {{
                     val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                     val admin = ComponentName(this, SimpleAdminReceiver::class.java)
                     val adminOk = dpm.isAdminActive(admin)
+                    val customWindows = MonotonicTimer.getCustomWindows(this)
 
                     result.success(mapOf(
                         "systemDnsMode" to dnsMode,
@@ -609,8 +655,14 @@ class MainActivity : FlutterActivity() {{
                         "accOk" to accOk,
                         "batteryOk" to batteryOk,
                         "adminOk" to adminOk,
-                        "autostartOk" to autostartOk
+                        "autostartOk" to autostartOk,
+                        "customWindows" to customWindows
                     ))
+                }}
+                "setCustomWindows" -> {{
+                    val windows = call.argument<List<String>>("windows") ?: emptyList()
+                    MonotonicTimer.setCustomWindows(this, windows)
+                    result.success(true)
                 }}
                 "startLock" -> {{
                     val durationMs = (call.argument<Number>("durationMs"))?.toLong() ?: 0L
@@ -1009,10 +1061,15 @@ class _SnowPainter extends CustomPainter {
       'remaining': 'Zostávajúci čas zámku:',
       'extend_1d': '+1 deň',
       'extend_7d': '+7 dní',
-      'auto_lock_note': 'Počas zámku je automaticky blokované Súkromné DNS v systéme.',
+      'auto_lock_note': 'Počas zámku je blokované Súkromné DNS, DNS Locker Ochrana aj tvoje pridané okná.',
+      'custom_windows_title': 'Blokovať ľubovoľné okno',
+      'custom_windows_desc': 'Zadaj presný názov okna alebo aplikácie, ktoré sa má počas zámku okamžite zavrieť.',
+      'custom_window_hint': 'Napr. Možnosti pre vývojárov, VPN, Info...',
+      'add_window_btn': 'Pridať',
+      'no_custom_windows': 'Zatiaľ nie sú pridané žiadne vlastné okná.',
       'perms_title': 'Povolenia a stav',
       'p1_title': 'Služba prístupnosti (Potrebné)',
-      'p1_desc': 'Automaticky zatvára Súkromné DNS počas aktívneho zámku.',
+      'p1_desc': 'Automaticky zatvára Súkromné DNS, DNS Locker Ochranu a blokované okná počas zámku.',
       'p2_title': 'Bez obmedzenia batérie (Voliteľné)',
       'p2_desc': 'Zabráni systému uspať DNS Locker na pozadí.',
       'p3_title': 'Správca zariadenia (Voliteľné)',
@@ -1022,7 +1079,7 @@ class _SnowPainter extends CustomPainter {
       'state_on': 'Zapnuté',
       'state_off': 'Nie je zapnuté',
       'warn_title': 'Potvrdiť uzamknutie?',
-      'warn_body': 'Až do vypršania odpočtu bude prístup k Súkromnému DNS automaticky blokovaný.',
+      'warn_body': 'Až do vypršania odpočtu budú Súkromné DNS, DNS Locker Ochrana aj pridané okná automaticky blokované.',
       'cancel': 'Zrušiť',
       'confirm': 'Áno, zamknúť',
       'settings': 'Nastavenia',
@@ -1063,10 +1120,15 @@ class _SnowPainter extends CustomPainter {
       'remaining': 'Time remaining:',
       'extend_1d': '+1 day',
       'extend_7d': '+7 days',
-      'auto_lock_note': 'Private DNS in Settings is automatically blocked while locked.',
+      'auto_lock_note': 'Private DNS, DNS Locker Protection, and your custom windows are blocked while locked.',
+      'custom_windows_title': 'Block Any Custom Window',
+      'custom_windows_desc': 'Enter the exact title of any window or app to close automatically while locked.',
+      'custom_window_hint': 'E.g. Developer options, VPN, App info...',
+      'add_window_btn': 'Add',
+      'no_custom_windows': 'No custom windows added yet.',
       'perms_title': 'Permissions & Status',
       'p1_title': 'Accessibility Service (Required)',
-      'p1_desc': 'Automatically closes Private DNS while lock is active.',
+      'p1_desc': 'Automatically closes Private DNS, DNS Locker Protection, and custom blocked windows.',
       'p2_title': 'Ignore Battery Optimization (Optional)',
       'p2_desc': 'Prevents the OS from stopping DNS Locker in the background.',
       'p3_title': 'Device Admin (Optional)',
@@ -1076,7 +1138,7 @@ class _SnowPainter extends CustomPainter {
       'state_on': 'Enabled',
       'state_off': 'Not enabled',
       'warn_title': 'Confirm Lock?',
-      'warn_body': 'Until the countdown ends, Private DNS settings are automatically blocked.',
+      'warn_body': 'Until the countdown ends, Private DNS, DNS Locker Protection, and custom windows are blocked.',
       'cancel': 'Cancel',
       'confirm': 'Yes, Lock',
       'settings': 'Settings',
@@ -1237,6 +1299,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ValueNotifier<Duration> _remainingNotifier = ValueNotifier<Duration>(Duration.zero);
   final ValueNotifier<_SystemDnsState> _sysDnsNotifier =
       ValueNotifier<_SystemDnsState>(const _SystemDnsState('opportunistic', ''));
+  final TextEditingController _customWindowController = TextEditingController();
 
   DateTime? _selectedDate;
   bool _isLocked = false;
@@ -1247,6 +1310,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _batteryOk = false;
   bool _adminOk = false;
   bool _autostartOk = false;
+  List<String> _customWindows = [];
 
   static const MethodChannel _channel = MethodChannel('com.dominik.dns_locker/native');
 
@@ -1267,6 +1331,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _dnsPollTimer?.cancel();
     _remainingNotifier.dispose();
     _sysDnsNotifier.dispose();
+    _customWindowController.dispose();
     super.dispose();
   }
 
@@ -1298,6 +1363,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final String sysHost = res['systemDnsHost'] ?? '';
         final int remainingMs = (res['remainingMs'] as num?)?.toInt() ?? 0;
         final bool shouldLock = remainingMs > 0;
+        final List<String> loadedWindows =
+            (res['customWindows'] as List?)?.map((e) => e.toString()).toList() ?? [];
 
         _sysDnsNotifier.value = _SystemDnsState(sysMode, sysHost);
 
@@ -1306,6 +1373,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _batteryOk = res['batteryOk'] ?? false;
           _adminOk = res['adminOk'] ?? false;
           _autostartOk = res['autostartOk'] ?? false;
+          _customWindows = loadedWindows;
           _isLocked = shouldLock;
         });
 
@@ -1335,6 +1403,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _remainingNotifier.value = current - const Duration(seconds: 1);
       }
     });
+  }
+
+  Future<void> _addCustomWindow() async {
+    if (_isLocked) return;
+    final text = _customWindowController.text.trim();
+    if (text.isEmpty) return;
+    if (!_customWindows.any((w) => w.toLowerCase() == text.toLowerCase())) {
+      final updated = [..._customWindows, text];
+      setState(() {
+        _customWindows = updated;
+        _customWindowController.clear();
+      });
+      await _channel.invokeMethod('setCustomWindows', {'windows': updated});
+    } else {
+      _customWindowController.clear();
+    }
+  }
+
+  Future<void> _removeCustomWindow(String item) async {
+    if (_isLocked) return;
+    final updated = _customWindows.where((w) => w != item).toList();
+    setState(() => _customWindows = updated);
+    await _channel.invokeMethod('setCustomWindows', {'windows': updated});
   }
 
   String _formatSystemDns(_SystemDnsState sys) {
@@ -1548,7 +1639,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.tonalIcon(
-                          onPressed: () => _channel.invokeMethod('openPrivateDnsSettings'),
+                          onPressed: _isLocked ? null : () => _channel.invokeMethod('openPrivateDnsSettings'),
                           icon: const Icon(Icons.open_in_new_rounded, size: 18),
                           label: Text(t('open_dns_btn')),
                         ),
@@ -1640,6 +1731,85 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
             ),
           ),
+          const SizedBox(height: 14),
+          Opacity(
+            opacity: _isLocked ? 0.45 : 1.0,
+            child: IgnorePointer(
+              ignoring: _isLocked,
+              child: Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  side: BorderSide(color: cs.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.block_rounded, color: cs.primary, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            t('custom_windows_title'),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        t('custom_windows_desc'),
+                        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _customWindowController,
+                              enabled: !_isLocked,
+                              onSubmitted: (_) => _addCustomWindow(),
+                              decoration: InputDecoration(
+                                hintText: t('custom_window_hint'),
+                                isDense: true,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            onPressed: _isLocked ? null : _addCustomWindow,
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: Text(t('add_window_btn')),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_customWindows.isEmpty)
+                        Text(
+                          t('no_custom_windows'),
+                          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                        )
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: _customWindows
+                              .map(
+                                (winTitle) => InputChip(
+                                  label: Text(winTitle),
+                                  onDeleted: _isLocked ? null : () => _removeCustomWindow(winTitle),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
           const SizedBox(height: 22),
           Text(t('perms_title'), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 10),
@@ -1669,7 +1839,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             desc: t('p2_desc'),
             active: _batteryOk,
             requiredPerm: false,
-            lockedGreyed: _isLocked,
+            lockedGreyed: _isLocked && _batteryOk,
             statusText: _batteryOk ? t('state_on') : t('state_off'),
             onTap: () => _channel.invokeMethod('openBattery'),
           ),
@@ -1679,7 +1849,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             desc: t('p4_desc'),
             active: _autostartOk,
             requiredPerm: false,
-            lockedGreyed: _isLocked,
+            lockedGreyed: _isLocked && _autostartOk,
             statusText: _autostartOk ? t('state_on') : t('state_off'),
             onTap: () => _channel.invokeMethod('openAutostart'),
           ),
@@ -2009,8 +2179,8 @@ class _DnsLockerAppState extends State<DnsLockerApp> {
 
 def main() -> None:
     write_file(os.path.join(ROOT, "version.json"), json.dumps(VERSION_DATA, indent=2, ensure_ascii=False))
+    write_gitignore()
     clean_old_clutter()
-    write_repo_gitignore()
     ensure_flutter_project()
     write_gradle_config()
     write_android_sources()
