@@ -447,28 +447,28 @@ jobs:
               }
           }""")
 
-          zapis(f"{PROJEKT}/lib/main.dart", f"""import 'dart:async';
+          zapis(f"{PROJEKT}/lib/main.dart", """import 'dart:async';
           import 'package:flutter/material.dart';
           import 'package:flutter/services.dart';
 
-          void main() {{
+          void main() {
             WidgetsFlutterBinding.ensureInitialized();
             runApp(const DnsLockerApp());
-          }}
+          }
 
-          class DnsLockerApp extends StatefulWidget {{
-            const DnsLockerApp({{super.key}});
+          class DnsLockerApp extends StatefulWidget {
+            const DnsLockerApp({super.key});
 
             @override
             State<DnsLockerApp> createState() => _DnsLockerAppState();
-          }}
+          }
 
-          class _DnsLockerAppState extends State<DnsLockerApp> {{
+          class _DnsLockerAppState extends State<DnsLockerApp> {
             bool _tmavyRezim = false;
             String _jazyk = 'sk';
 
             @override
-            Widget build(BuildContext context) {{
+            Widget build(BuildContext context) {
               final svetlaTema = ThemeData(
                 useMaterial3: true,
                 brightness: Brightness.light,
@@ -538,28 +538,28 @@ jobs:
                   priZmeneJazyka: (v) => setState(() => _jazyk = v),
                 ),
               );
-            }}
-          }}
+            }
+          }
 
-          class HlavnaObrazovka extends StatefulWidget {{
+          class HlavnaObrazovka extends StatefulWidget {
             final String jazyk;
             final bool tmavyRezim;
             final ValueChanged<bool> priZmeneTemy;
             final ValueChanged<String> priZmeneJazyka;
 
-            const HlavnaObrazovka({{
+            const HlavnaObrazovka({
               super.key,
               required this.jazyk,
               required this.tmavyRezim,
               required this.priZmeneTemy,
               required this.priZmeneJazyka,
-            }});
+            });
 
             @override
             State<HlavnaObrazovka> createState() => _HlavnaObrazovkaState();
-          }}
+          }
 
-          class _HlavnaObrazovkaState extends State<HlavnaObrazovka> with WidgetsBindingObserver {{
+          class _HlavnaObrazovkaState extends State<HlavnaObrazovka> with WidgetsBindingObserver {
             static const _kanal = MethodChannel('com.dominik.dns_locker/native');
 
             String _rezim = 'opportunistic';
@@ -575,53 +575,53 @@ jobs:
             bool get sk => widget.jazyk == 'sk';
 
             @override
-            void initState() {{
+            void initState() {
               super.initState();
               WidgetsBinding.instance.addObserver(this);
               _obnov();
-              _tikac = Timer.periodic(const Duration(seconds: 1), (_) {{
-                if (_zostavaMs.value > 0) {{
+              _tikac = Timer.periodic(const Duration(seconds: 1), (_) {
+                if (_zostavaMs.value > 0) {
                   final dalsi = _zostavaMs.value - 1000;
-                  if (dalsi <= 0) {{
+                  if (dalsi <= 0) {
                     _zostavaMs.value = 0;
                     _obnov();
-                  }} else {{
+                  } else {
                     _zostavaMs.value = dalsi;
-                  }}
-                }}
-              }});
-            }}
+                  }
+                }
+              });
+            }
 
             @override
-            void dispose() {{
+            void dispose() {
               WidgetsBinding.instance.removeObserver(this);
               _tikac?.cancel();
               _zostavaMs.dispose();
               super.dispose();
-            }}
+            }
 
             @override
-            void didChangeAppLifecycleState(AppLifecycleState state) {{
+            void didChangeAppLifecycleState(AppLifecycleState state) {
               if (state == AppLifecycleState.resumed) _obnov();
-            }}
+            }
 
-            Future<void> _obnov() async {{
-              try {{
+            Future<void> _obnov() async {
+              try {
                 final res = await _kanal.invokeMapMethod<String, dynamic>('ziskajStav');
-                if (res != null && mounted) {{
-                  setState(() {{
+                if (res != null && mounted) {
+                  setState(() {
                     _rezim = (res['rezim'] ?? 'opportunistic').toString();
                     _host = (res['host'] ?? '').toString();
                     _pristupnost = res['pristupnost'] == true;
                     _bateria = res['bateria'] == true;
                     _autostart = res['autostart'] == true;
-                  }});
+                  });
                   _zostavaMs.value = (res['zostavaMs'] as num?)?.toInt() ?? 0;
-                }}
-              }} catch (_) {{}}
-            }}
+                }
+              } catch (_) {}
+            }
 
-            Future<void> _vyberDatum() async {{
+            Future<void> _vyberDatum() async {
               final teraz = DateTime.now();
               final d = await showDatePicker(
                 context: context,
@@ -636,21 +636,21 @@ jobs:
               );
               if (c == null || !mounted) return;
               setState(() => _vybranyDatum = DateTime(d.year, d.month, d.day, c.hour, c.minute));
-            }}
+            }
 
-            Future<void> _zamknut() async {{
-              if (!_pristupnost) {{
+            Future<void> _zamknut() async {
+              if (!_pristupnost) {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                   content: Text(sk ? 'Najprv zapni Službu prístupnosti (1. položka).' : 'Enable Accessibility Service first.'),
                 ));
                 return;
-              }}
-              if (_vybranyDatum == null || !_vybranyDatum!.isAfter(DateTime.now())) {{
+              }
+              if (_vybranyDatum == null || !_vybranyDatum!.isAfter(DateTime.now())) {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                   content: Text(sk ? 'Vyber budúci dátum a čas.' : 'Select a future date and time.'),
                 ));
                 return;
-              }}
+              }
 
               final ok = await showDialog<bool>(
                 context: context,
@@ -666,14 +666,14 @@ jobs:
                 ),
               );
 
-              if (ok == true) {{
+              if (ok == true) {
                 final ms = _vybranyDatum!.difference(DateTime.now()).inMilliseconds;
-                await _kanal.invokeMethod('spustiZamok', {{'trvanieMs': ms}});
+                await _kanal.invokeMethod('spustiZamok', {'trvanieMs': ms});
                 await _obnov();
-              }}
-            }}
+              }
+            }
 
-            String _formatCas(int ms) {{
+            String _formatCas(int ms) {
               final sek = ms ~/ 1000;
               final d = sek ~/ 86400;
               final h = (sek % 86400) ~/ 3600;
@@ -682,11 +682,11 @@ jobs:
               final hh = h.toString().padLeft(2, '0');
               final mm = m.toString().padLeft(2, '0');
               final ss = s.toString().padLeft(2, '0');
-              return d > 0 ? '${{d}}d $hh:$mm:$ss' : '$hh:$mm:$ss';
-            }}
+              return d > 0 ? d.toString() + 'd ' + hh + ':' + mm + ':' + ss : hh + ':' + mm + ':' + ss;
+            }
 
             @override
-            Widget build(BuildContext context) {{
+            Widget build(BuildContext context) {
               final cs = Theme.of(context).colorScheme;
               final vlastneDns = _rezim == 'hostname' && _host.isNotEmpty;
 
@@ -760,8 +760,8 @@ jobs:
                           padding: const EdgeInsets.all(16),
                           child: ValueListenableBuilder<int>(
                             valueListenable: _zostavaMs,
-                            builder: (context, zostava, _) {{
-                              if (zostava > 0) {{
+                            builder: (context, zostava, _) {
+                              if (zostava > 0) {
                                 return Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
@@ -782,12 +782,16 @@ jobs:
                                     ),
                                   ],
                                 );
-                              }}
+                              }
 
                               final d = _vybranyDatum;
                               final datumText = d == null
                                   ? (sk ? 'Vybrať dátum a čas' : 'Select date and time')
-                                  : '${{d.day.toString().padLeft(2, '0')}}.${{d.month.toString().padLeft(2, '0')}}.${{d.year}}  ${{d.hour.toString().padLeft(2, '0')}}:${{d.minute.toString().padLeft(2, '0')}}';
+                                  : d.day.toString().padLeft(2, '0') + '.' +
+                                    d.month.toString().padLeft(2, '0') + '.' +
+                                    d.year.toString() + '  ' +
+                                    d.hour.toString().padLeft(2, '0') + ':' +
+                                    d.minute.toString().padLeft(2, '0');
 
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -816,7 +820,7 @@ jobs:
                                   ),
                                 ],
                               );
-                            }},
+                            },
                           ),
                         ),
                       ),
@@ -852,9 +856,9 @@ jobs:
                   ),
                 ),
               );
-            }}
+            }
 
-            Widget _kartaPovolenia(String nadpis, String popis, bool zapnute, VoidCallback klik) {{
+            Widget _kartaPovolenia(String nadpis, String popis, bool zapnute, VoidCallback klik) {
               final cs = Theme.of(context).colorScheme;
               return Card(
                 child: InkWell(
@@ -897,25 +901,25 @@ jobs:
                   ),
                 ),
               );
-            }}
-          }}
+            }
+          }
 
-          class NastaveniaObrazovka extends StatelessWidget {{
+          class NastaveniaObrazovka extends StatelessWidget {
             final String jazyk;
             final bool tmavyRezim;
             final ValueChanged<bool> priZmeneTemy;
             final ValueChanged<String> priZmeneJazyka;
 
-            const NastaveniaObrazovka({{
+            const NastaveniaObrazovka({
               super.key,
               required this.jazyk,
               required this.tmavyRezim,
               required this.priZmeneTemy,
               required this.priZmeneJazyka,
-            }});
+            });
 
             @override
-            Widget build(BuildContext context) {{
+            Widget build(BuildContext context) {
               final sk = jazyk == 'sk';
               return Scaffold(
                 appBar: AppBar(title: Text(sk ? 'Nastavenia' : 'Settings')),
@@ -940,9 +944,9 @@ jobs:
                             DropdownMenuItem(value: 'sk', child: Text('Slovenčina')),
                             DropdownMenuItem(value: 'en', child: Text('English')),
                           ],
-                          onChanged: (v) {{
+                          onChanged: (v) {
                             if (v != null) priZmeneJazyka(v);
-                          }},
+                          },
                         ),
                       ),
                     ),
@@ -950,19 +954,19 @@ jobs:
                     Card(
                       child: Column(
                         children: [
-                          ListTile(title: Text(sk ? 'Verzia' : 'Version'), trailing: const Text('{VERZIA}')),
+                          ListTile(title: Text(sk ? 'Verzia' : 'Version'), trailing: const Text('1.0.5')),
                           const Divider(height: 1),
-                          ListTile(title: Text(sk ? 'Dátum vytvorenia' : 'Build Date'), trailing: const Text('{DATUM}')),
+                          ListTile(title: Text(sk ? 'Dátum vytvorenia' : 'Build Date'), trailing: const Text('11.12.2026')),
                           const Divider(height: 1),
-                          ListTile(title: Text(sk ? 'Autor' : 'Author'), trailing: const Text('{AUTOR}')),
+                          ListTile(title: Text(sk ? 'Autor' : 'Author'), trailing: const Text('Dominik Kočiš')),
                         ],
                       ),
                     ),
                   ],
                 ),
               );
-            }}
-          }}""")
+            }
+          }""")
           EOF
 
           keytool -genkeypair -v -keystore dns_locker/android/app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias dnslocker -storepass DnsLocker2026! -keypass DnsLocker2026! -dname "CN=DNS Locker, O=App, C=SK"
@@ -971,13 +975,13 @@ jobs:
           flutter build apk --release
 
       - name: Nahratie APK do Artifacts
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: DNS-Locker-v1.0.5
           path: dns_locker/build/app/outputs/flutter-apk/app-release.apk
 
       - name: Vydanie v1.0.5 do Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v1.0.5
           name: DNS Locker v1.0.5
