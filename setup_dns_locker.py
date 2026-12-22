@@ -10,9 +10,9 @@ PACKAGE_NAME = "com.dominik.dns_locker"
 GITHUB_REPO = "dmodingsk-official/dns-locker"
 
 VERSION_DATA = {
-    "version": "1.0.5",
-    "build_number": 7,
-    "build_date": "21.12.2026",
+    "version": "1.0.6",
+    "build_number": 8,
+    "build_date": "22.12.2026",
     "author": "Dominik Kočiš",
     "repo": GITHUB_REPO,
 }
@@ -368,7 +368,7 @@ class SettingsBlockerService : AccessibilityService() {{
         "off", "automatic", "opportunistic", "hostname"
     )
 
-    // Ochrana obrazovky Info o aplikácii (presne podľa HyperOS / Poco screenshotu)
+    // Ochrana obrazovky Info o aplikácii DNS Locker (HyperOS / Poco)
     private val appInfoKillKeywords = listOf(
         "ukončiť",
         "vynútiť zastavenie",
@@ -463,7 +463,7 @@ class SettingsBlockerService : AccessibilityService() {{
             joinedText.contains("provider")
         )
 
-        // 2. Blokovanie obrazovky Info o aplikácii DNS Locker (tlačidlá Ukončiť / Odinštalovať / Vymazať pamäť)
+        // 2. Blokovanie obrazovky Info o aplikácii DNS Locker (Ukončiť / Odinštalovať / Vymazať pamäť)
         val isOwnAppOnScreen = joinedText.contains("dns locker") ||
                 joinedText.contains("dns locker ochrana") ||
                 joinedText.contains("com.dominik.dns_locker")
@@ -1012,9 +1012,10 @@ class _SnowPainter extends CustomPainter {
 """
     write_file(os.path.join(lib_dir, "features/special_modes/snow_overlay.dart"), snow_overlay)
 
-    app_strings = f"""class AppStrings {{
-  static const Map<String, Map<String, String>> data = {{
-    'sk': {{
+    # Bez f-stringu -> žiadny problém so zátvorkami {} v Dart mape!
+    app_strings_template = """class AppStrings {
+  static const Map<String, Map<String, String>> data = {
+    'sk': {
       'title': 'DNS Locker',
       'status_custom': 'Súkromné DNS aktívne',
       'status_auto_title': 'Automatické DNS',
@@ -1062,7 +1063,7 @@ class _SnowPainter extends CustomPainter {
       'unknown_command': 'Neznámy príkaz',
       'check_update': 'Skontrolovať aktualizácie',
       'check_update_desc': 'Automaticky stiahnuť a nainštalovať novú verziu z GitHubu',
-      'up_to_date': 'Máš najnovšiu verziu ({ver}).',
+      'up_to_date': 'Máš najnovšiu verziu (__VER__).',
       'update_available': 'Dostupná nová verzia',
       'install_now': 'Aktualizovať teraz',
       'open_browser': 'Otvoriť v prehliadači',
@@ -1074,8 +1075,8 @@ class _SnowPainter extends CustomPainter {
       'err_date': 'Vyber budúci dátum a čas!',
       'err_acc': 'Najprv zapni Službu prístupnosti (1. položka)!',
       'extended_toast': 'Zámok bol úspešne predĺžený!',
-    }},
-    'en': {{
+    },
+    'en': {
       'title': 'DNS Locker',
       'status_custom': 'Private DNS Active',
       'status_auto_title': 'Automatic DNS',
@@ -1123,7 +1124,7 @@ class _SnowPainter extends CustomPainter {
       'unknown_command': 'Unknown command',
       'check_update': 'Check for Updates',
       'check_update_desc': 'Automatically download and install new version from GitHub',
-      'up_to_date': 'You have the latest version ({ver}).',
+      'up_to_date': 'You have the latest version (__VER__).',
       'update_available': 'New Version Available',
       'install_now': 'Update Now',
       'open_browser': 'Open in Browser',
@@ -1135,17 +1136,24 @@ class _SnowPainter extends CustomPainter {
       'err_date': 'Pick a future date and time!',
       'err_acc': 'Please enable Accessibility Service (item 1) first!',
       'extended_toast': 'Lock duration successfully extended!',
-    }},
-  }};
+    },
+  };
 
   static String get(String lang, String key) => data[lang]?[key] ?? data['sk']![key] ?? data['en']![key]!;
-}}
+}
 
-const String kAppVersion = '{ver}';
-const String kBuildDate = '{bdate}';
-const String kAuthor = '{author}';
-const String kGithubRepo = '{repo}';
+const String kAppVersion = '__VER__';
+const String kBuildDate = '__BDATE__';
+const String kAuthor = '__AUTHOR__';
+const String kGithubRepo = '__REPO__';
 """
+    app_strings = (
+        app_strings_template
+        .replace("__VER__", ver)
+        .replace("__BDATE__", bdate)
+        .replace("__AUTHOR__", author)
+        .replace("__REPO__", repo)
+    )
     write_file(os.path.join(lib_dir, "core/app_strings.dart"), app_strings)
 
     perm_tile = """import 'package:flutter/material.dart';
@@ -2157,7 +2165,7 @@ def main() -> None:
     write_gradle_config()
     write_android_sources()
     write_dart_sources()
-    print("\n[DONE] Projekt DNS Locker je pripravený.")
+    print("\n[DONE] Projekt DNS Locker v1.0.6 je pripravený.")
 
 
 if __name__ == "__main__":
