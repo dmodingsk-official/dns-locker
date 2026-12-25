@@ -10,9 +10,9 @@ PACKAGE_NAME = "com.dominik.dns_locker"
 GITHUB_REPO = "dmodingsk-official/dns-locker"
 
 VERSION_DATA = {
-    "version": "1.0.6",
-    "build_number": 8,
-    "build_date": "22.12.2026",
+    "version": "1.0.7",
+    "build_number": 9,
+    "build_date": "25.12.2026",
     "author": "Dominik Kočiš",
     "repo": GITHUB_REPO,
 }
@@ -107,6 +107,8 @@ def write_android_sources() -> None:
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -171,6 +173,10 @@ def write_android_sources() -> None:
         </receiver>
 
         <receiver
+            android:name=".EveningReminderReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".BootReceiver"
             android:exported="true">
             <intent-filter>
@@ -217,7 +223,7 @@ def write_android_sources() -> None:
     strings_xml = """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DNS Locker</string>
-    <string name="acc_desc">Automaticky zatvára nastavenia Súkromného DNS a obrazovku Info o DNS Locker počas aktívneho zámku.</string>
+    <string name="acc_desc">Automaticky zatvára nastavenia Súkromného DNS, Reddit a obrazovku Info o DNS Locker počas aktívneho zámku.</string>
     <string name="admin_desc">Voliteľná ochrana proti odinštalovaniu aplikácie DNS Locker počas aktívneho časovača.</string>
 </resources>
 """
@@ -304,6 +310,148 @@ object MonotonicTimer {{
 """
     write_file(os.path.join(kotlin_dir, "MonotonicTimer.kt"), timer_kt)
 
+    reminder_kt = f"""package {PACKAGE_NAME}
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import java.util.Calendar
+
+class EveningReminderReceiver : BroadcastReceiver() {{
+
+    override fun onReceive(context: Context, intent: Intent?) {{
+        val slot = intent?.getIntExtra("slot_hour", 20) ?: 20
+        val title = intent?.getStringExtra("title") ?: "DNS Locker"
+        val message = intent?.getStringExtra("message")
+            ?: "Začína rizikové okno. Nenechávaj mobil v posteli."
+
+        showNotification(context, slot, title, message)
+        scheduleSlot(context, slot, title, message, forceNextDay = true)
+    }}
+
+    companion object {{
+        private const val CHANNEL_ID = "dns_locker_evening_alerts"
+
+        private data class SlotSpec(val hour: Int, val title: String, val msg: String)
+
+        private val slots = listOf(
+            SlotSpec(
+                18,
+                "18:00 • Štart večera",
+                "Začína večer. Ak príde nuda, nie je to hlad po obsahu — len únavový signál."
+            ),
+            SlotSpec(
+                20,
+                "20:00 • Kritický zlom",
+                "O 10 minút ti to prejde. Zmeň izbu, napi sa vody, nenechávaj mobil v posteli."
+            ),
+            SlotSpec(
+                22,
+                "22:30 • Pasca ‚len málo‘",
+                "‚Len málo‘ vždy znamená reset celého úsilia a zajtra ťažkú hlavu."
+            ),
+            SlotSpec(
+                0,
+                "00:00 • Čas vypnúť",
+                "Už nie si v reálnom výbere, si len unavený. Polož mobil na stôl a zavri oči."
+            ),
+        )
+
+        fun ensureChannel(context: Context) {{
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Večerné pripomienky (18:00–01:00)",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {{
+                    description = "Odrádzajúce večerné upozornenia proti nude a obchádzaniu."
+                }}
+                nm.createNotificationChannel(channel)
+            }}
+        }}
+
+        fun scheduleAll(context: Context) {{
+            ensureChannel(context)
+            for (spec in slots) {{
+                scheduleSlot(context, spec.hour, spec.title, spec.msg, forceNextDay = false)
+            }}
+        }}
+
+        private fun scheduleSlot(
+            context: Context,
+            hour: Int,
+            title: String,
+            message: String,
+            forceNextDay: Boolean
+        ) {{
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val minute = if (hour == 22) 30 else 0
+            val cal = Calendar.getInstance().apply {{
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (forceNextDay || timeInMillis <= System.currentTimeMillis()) {{
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }}
+            }}
+
+            val intent = Intent(context, EveningReminderReceiver::class.java).apply {{
+                putExtra("slot_hour", hour)
+                putExtra("title", title)
+                putExtra("message", message)
+            }}
+            val pi = PendingIntent.getBroadcast(
+                context,
+                9000 + hour,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            try {{
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {{
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                }} else {{
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+                }}
+            }} catch (_: Exception) {{}}
+        }}
+
+        private fun showNotification(context: Context, id: Int, title: String, message: String) {{
+            ensureChannel(context)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val pi = PendingIntent.getActivity(
+                context,
+                id,
+                openIntent ?: Intent(),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+
+            nm.notify(4100 + id, notif)
+        }}
+    }}
+}}
+"""
+    write_file(os.path.join(kotlin_dir, "EveningReminderReceiver.kt"), reminder_kt)
+
     boot_kt = f"""package {PACKAGE_NAME}
 
 import android.content.BroadcastReceiver
@@ -315,6 +463,7 @@ class BootReceiver : BroadcastReceiver() {{
         if (intent?.action == Intent.ACTION_BOOT_COMPLETED ||
             intent?.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {{
             MonotonicTimer.onReboot(context)
+            EveningReminderReceiver.scheduleAll(context)
         }}
     }}
 }}
@@ -368,7 +517,6 @@ class SettingsBlockerService : AccessibilityService() {{
         "off", "automatic", "opportunistic", "hostname"
     )
 
-    // Ochrana obrazovky Info o aplikácii DNS Locker (HyperOS / Poco)
     private val appInfoKillKeywords = listOf(
         "ukončiť",
         "vynútiť zastavenie",
@@ -383,6 +531,14 @@ class SettingsBlockerService : AccessibilityService() {{
         "clear cache",
         "clear data",
         "app info"
+    )
+
+    private val redditMarkers = listOf(
+        "reddit.com",
+        "old.reddit.com",
+        "www.reddit.com",
+        "i.redd.it",
+        "v.redd.it"
     )
 
     override fun onServiceConnected() {{
@@ -409,12 +565,14 @@ class SettingsBlockerService : AccessibilityService() {{
 
         val prefs = getSharedPreferences("dns_locker_prefs", Context.MODE_PRIVATE)
         val blockedPages = prefs.getStringSet("blocked_pages", emptySet()) ?: emptySet()
+        val blockReddit = prefs.getBoolean("block_reddit", true)
 
         val eventPkg = event?.packageName?.toString() ?: ""
         val collected = mutableListOf<String>()
         val viewIds = mutableListOf<String>()
         var hasEditableInput = false
         var hasSettingsPkg = isTargetPackage(eventPkg)
+        var isRedditPkg = isRedditPackage(eventPkg)
 
         event?.text?.forEach {{ cs ->
             val t = cs?.toString()?.trim()
@@ -425,8 +583,9 @@ class SettingsBlockerService : AccessibilityService() {{
             for (win in windows) {{
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString() ?: ""
-                if (isTargetPackage(pkg)) {{
-                    hasSettingsPkg = true
+                if (isRedditPackage(pkg)) isRedditPkg = true
+                if (isTargetPackage(pkg) || isBrowserPackage(pkg)) {{
+                    if (isTargetPackage(pkg)) hasSettingsPkg = true
                     if (collectWindowInfo(root, collected, viewIds)) {{
                         hasEditableInput = true
                     }}
@@ -437,8 +596,9 @@ class SettingsBlockerService : AccessibilityService() {{
         try {{
             rootInActiveWindow?.let {{ active ->
                 val pkg = active.packageName?.toString() ?: ""
-                if (isTargetPackage(pkg)) {{
-                    hasSettingsPkg = true
+                if (isRedditPackage(pkg)) isRedditPkg = true
+                if (isTargetPackage(pkg) || isBrowserPackage(pkg)) {{
+                    if (isTargetPackage(pkg)) hasSettingsPkg = true
                     if (collectWindowInfo(active, collected, viewIds)) {{
                         hasEditableInput = true
                     }}
@@ -446,10 +606,24 @@ class SettingsBlockerService : AccessibilityService() {{
             }}
         }} catch (_: Exception) {{}}
 
-        if (!hasSettingsPkg || (collected.isEmpty() && viewIds.isEmpty())) return
-
         val joinedText = collected.joinToString(" | ")
         val joinedIds = viewIds.joinToString(" | ")
+
+        // 0. Blokovanie Redditu (aplikácia aj prehliadače)
+        val matchesReddit = blockReddit && (
+            isRedditPkg || redditMarkers.any {{ m -> joinedText.contains(m) }}
+        )
+
+        if (matchesReddit) {{
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastActionTimestamp > 180L) {{
+                lastActionTimestamp = now
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }}
+            return
+        }}
+
+        if (!hasSettingsPkg || (collected.isEmpty() && viewIds.isEmpty())) return
 
         // 1. Blokovanie Súkromného DNS
         val matchesDnsKeyword = dnsKeywords.any {{ kw -> joinedText.contains(kw) }}
@@ -463,7 +637,7 @@ class SettingsBlockerService : AccessibilityService() {{
             joinedText.contains("provider")
         )
 
-        // 2. Blokovanie obrazovky Info o aplikácii DNS Locker (Ukončiť / Odinštalovať / Vymazať pamäť)
+        // 2. Blokovanie obrazovky Info o aplikácii DNS Locker
         val isOwnAppOnScreen = joinedText.contains("dns locker") ||
                 joinedText.contains("dns locker ochrana") ||
                 joinedText.contains("com.dominik.dns_locker")
@@ -493,6 +667,22 @@ class SettingsBlockerService : AccessibilityService() {{
                 }}
             }}
         }}
+    }}
+
+    private fun isRedditPackage(pkg: String): Boolean {{
+        return pkg.equals("com.reddit.frontpage", ignoreCase = true) ||
+               pkg.contains("reddit", ignoreCase = true)
+    }}
+
+    private fun isBrowserPackage(pkg: String): Boolean {{
+        return pkg.contains("chrome", ignoreCase = true) ||
+               pkg.contains("browser", ignoreCase = true) ||
+               pkg.contains("firefox", ignoreCase = true) ||
+               pkg.contains("opera", ignoreCase = true) ||
+               pkg.contains("brave", ignoreCase = true) ||
+               pkg.contains("edge", ignoreCase = true) ||
+               pkg.contains("duckduckgo", ignoreCase = true) ||
+               pkg.contains("vivaldi", ignoreCase = true)
     }}
 
     private fun isTargetPackage(pkg: String): Boolean {{
@@ -587,6 +777,7 @@ class MainActivity : FlutterActivity() {{
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
+        EveningReminderReceiver.scheduleAll(this)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler {{ call, result ->
             val prefs = getSharedPreferences("dns_locker_prefs", Context.MODE_PRIVATE)
@@ -605,6 +796,7 @@ class MainActivity : FlutterActivity() {{
                     val dnsHost = Settings.Global.getString(contentResolver, "private_dns_specifier") ?: ""
                     val remainingMs = MonotonicTimer.getRemainingMillis(this)
                     val blockedPages = (prefs.getStringSet("blocked_pages", emptySet()) ?: emptySet()).toList()
+                    val blockReddit = prefs.getBoolean("block_reddit", true)
 
                     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                     val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
@@ -620,6 +812,7 @@ class MainActivity : FlutterActivity() {{
                         "systemDnsHost" to dnsHost,
                         "remainingMs" to remainingMs,
                         "blockedPages" to blockedPages,
+                        "blockReddit" to blockReddit,
                         "accOk" to accOk,
                         "batteryOk" to batteryOk,
                         "adminOk" to adminOk,
@@ -629,8 +822,20 @@ class MainActivity : FlutterActivity() {{
                 "startLock" -> {{
                     val durationMs = (call.argument<Number>("durationMs"))?.toLong() ?: 0L
                     val pages = call.argument<List<String>>("blockedPages") ?: emptyList()
-                    prefs.edit().putStringSet("blocked_pages", pages.toSet()).apply()
+                    val blockReddit = call.argument<Boolean>("blockReddit") ?: true
+                    prefs.edit()
+                        .putStringSet("blocked_pages", pages.toSet())
+                        .putBoolean("block_reddit", blockReddit)
+                        .apply()
                     MonotonicTimer.startLock(this, durationMs)
+                    EveningReminderReceiver.scheduleAll(this)
+                    result.success(true)
+                }}
+                "setBlockReddit" -> {{
+                    if (MonotonicTimer.getRemainingMillis(this) <= 0L) {{
+                        val blockReddit = call.argument<Boolean>("blockReddit") ?: true
+                        prefs.edit().putBoolean("block_reddit", blockReddit).apply()
+                    }}
                     result.success(true)
                 }}
                 "extendLock" -> {{
@@ -1012,7 +1217,6 @@ class _SnowPainter extends CustomPainter {
 """
     write_file(os.path.join(lib_dir, "features/special_modes/snow_overlay.dart"), snow_overlay)
 
-    # Bez f-stringu -> žiadny problém so zátvorkami {} v Dart mape!
     app_strings_template = """class AppStrings {
   static const Map<String, Map<String, String>> data = {
     'sk': {
@@ -1028,17 +1232,22 @@ class _SnowPainter extends CustomPainter {
       'date_label': 'Zamknúť zmeny DNS do dátumu:',
       'select_date': 'Vybrať dátum a čas',
       'lock_btn': 'ZAMKNÚŤ DNS',
+      'lock_10m_btn': 'Zamknúť na 10 minút',
+      'lock_10m_warn': 'Na 10 minút sa zablokuje Súkromné DNS, Reddit aj Info o aplikácii. Odpočet sa nedá zrušiť.',
+      'block_reddit_title': 'Blokovať Reddit počas zámku',
+      'block_reddit_desc': 'Zatvorí appku Reddit aj odkazy reddit.com v prehliadačoch.',
+      'evening_alerts_note': 'Večerné pripomienky (18:00, 20:00, 22:30, 00:00) sú aktívne.',
       'remaining': 'Zostávajúci čas zámku:',
       'extend_1d': '+1 deň',
       'extend_7d': '+7 dní',
-      'auto_lock_note': 'Počas zámku je blokované Súkromné DNS aj Info o aplikácii DNS Locker (Ukončiť / Odinštalovať).',
+      'auto_lock_note': 'Počas zámku je blokované Súkromné DNS, Reddit aj Info o aplikácii DNS Locker (Ukončiť / Odinštalovať).',
       'blocked_pages_title': 'Blokovať ľubovoľné okno v Nastaveniach',
       'blocked_pages_desc': 'Pridaj presný text alebo názov okna. Počas zámku sa okamžite zatvorí.',
       'add_page_hint': 'Napr. názov nastavenia alebo tlačidla',
       'add_btn': 'Pridať',
       'perms_title': 'Povolenia a stav',
       'p1_title': 'Služba prístupnosti (Potrebné)',
-      'p1_desc': 'Zatvára Súkromné DNS, Info o aplikácii a pridané stránky počas zámku.',
+      'p1_desc': 'Zatvára Súkromné DNS, Reddit, Info o aplikácii a pridané stránky počas zámku.',
       'p2_title': 'Bez obmedzenia batérie (Voliteľné)',
       'p2_desc': 'Zabráni systému uspať DNS Locker na pozadí.',
       'p3_title': 'Správca zariadenia (Voliteľné)',
@@ -1048,7 +1257,7 @@ class _SnowPainter extends CustomPainter {
       'state_on': 'Zapnuté',
       'state_off': 'Nie je zapnuté',
       'warn_title': 'Potvrdiť uzamknutie?',
-      'warn_body': 'Až do vypršania odpočtu bude zablokované Súkromné DNS aj obrazovka Info aplikácie DNS Locker (tlačidlo Ukončiť).',
+      'warn_body': 'Až do vypršania odpočtu bude zablokované Súkromné DNS, Reddit aj obrazovka Info aplikácie DNS Locker (tlačidlo Ukončiť).',
       'cancel': 'Zrušiť',
       'confirm': 'Áno, zamknúť',
       'settings': 'Nastavenia',
@@ -1089,17 +1298,22 @@ class _SnowPainter extends CustomPainter {
       'date_label': 'Lock DNS changes until date:',
       'select_date': 'Select date & time',
       'lock_btn': 'LOCK DNS',
+      'lock_10m_btn': 'Lock for 10 minutes',
+      'lock_10m_warn': 'For 10 minutes, Private DNS, Reddit, and App Info are blocked. Cannot be cancelled.',
+      'block_reddit_title': 'Block Reddit while locked',
+      'block_reddit_desc': 'Closes Reddit app and reddit.com links in browsers.',
+      'evening_alerts_note': 'Evening reminders (18:00, 20:00, 22:30, 00:00) are active.',
       'remaining': 'Time remaining:',
       'extend_1d': '+1 day',
       'extend_7d': '+7 days',
-      'auto_lock_note': 'Private DNS and DNS Locker App Info (Force Stop / Uninstall) are blocked while locked.',
+      'auto_lock_note': 'Private DNS, Reddit, and DNS Locker App Info (Force Stop / Uninstall) are blocked while locked.',
       'blocked_pages_title': 'Block any Settings screen',
       'blocked_pages_desc': 'Add exact text or screen title. It closes automatically while locked.',
       'add_page_hint': 'e.g. setting or button label',
       'add_btn': 'Add',
       'perms_title': 'Permissions & Status',
       'p1_title': 'Accessibility Service (Required)',
-      'p1_desc': 'Closes Private DNS, App Info and added screens while locked.',
+      'p1_desc': 'Closes Private DNS, Reddit, App Info and added screens while locked.',
       'p2_title': 'Ignore Battery Optimization (Optional)',
       'p2_desc': 'Prevents the OS from stopping DNS Locker in the background.',
       'p3_title': 'Device Admin (Optional)',
@@ -1109,7 +1323,7 @@ class _SnowPainter extends CustomPainter {
       'state_on': 'Enabled',
       'state_off': 'Not enabled',
       'warn_title': 'Confirm Lock?',
-      'warn_body': 'Until the countdown ends, Private DNS and DNS Locker App Info (Force Stop) are blocked.',
+      'warn_body': 'Until the countdown ends, Private DNS, Reddit, and DNS Locker App Info (Force Stop) are blocked.',
       'cancel': 'Cancel',
       'confirm': 'Yes, Lock',
       'settings': 'Settings',
@@ -1139,7 +1353,7 @@ class _SnowPainter extends CustomPainter {
     },
   };
 
-  static String get(String lang, String key) => data[lang]?[key] ?? data['sk']![key] ?? data['en']![key]!;
+  static String get(String lang, String key) => data[lang]?[key] ?? data['sk']![key]!;
 }
 
 const String kAppVersion = '__VER__';
@@ -1284,6 +1498,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   DateTime? _selectedDate;
   bool _isLocked = false;
+  bool _blockReddit = true;
   List<String> _blockedPages = [];
   Timer? _timer;
   Timer? _dnsPollTimer;
@@ -1349,6 +1564,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
         setState(() {
           _blockedPages = List<String>.from(res['blockedPages'] ?? []);
+          _blockReddit = res['blockReddit'] ?? true;
           _accOk = res['accOk'] ?? false;
           _batteryOk = res['batteryOk'] ?? false;
           _adminOk = res['adminOk'] ?? false;
@@ -1465,6 +1681,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               await _channel.invokeMethod('startLock', {
                 'durationMs': duration.inMilliseconds,
                 'blockedPages': _blockedPages,
+                'blockReddit': _blockReddit,
+              });
+              _startLocalTicker(duration);
+            },
+            child: Text(t('confirm')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmLock10Min() {
+    if (!_accOk) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('err_acc'))));
+      return;
+    }
+
+    const duration = Duration(minutes: 10);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.timer_rounded, size: 40),
+        title: Text(t('lock_10m_btn')),
+        content: Text(t('lock_10m_warn')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('cancel'))),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _channel.invokeMethod('startLock', {
+                'durationMs': duration.inMilliseconds,
+                'blockedPages': _blockedPages,
+                'blockReddit': _blockReddit,
               });
               _startLocalTicker(duration);
             },
@@ -1710,11 +1960,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           ),
                         ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: _confirmLock10Min,
+                          icon: const Icon(Icons.timer_rounded),
+                          label: Text(t('lock_10m_btn')),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(44),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
                       ],
                     ),
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+          Opacity(
+            opacity: _isLocked ? 0.45 : 1.0,
+            child: Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(color: cs.outlineVariant),
+              ),
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    value: _blockReddit,
+                    onChanged: _isLocked
+                        ? null
+                        : (val) async {
+                            setState(() => _blockReddit = val);
+                            await _channel.invokeMethod('setBlockReddit', {'blockReddit': val});
+                          },
+                    secondary: const Icon(Icons.block_rounded),
+                    title: Text(t('block_reddit_title'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text(t('block_reddit_desc'), style: const TextStyle(fontSize: 12)),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.notifications_active_rounded),
+                    subtitle: Text(t('evening_alerts_note'), style: const TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
           Opacity(
             opacity: _isLocked ? 0.45 : 1.0,
             child: Card(
@@ -2165,7 +2457,7 @@ def main() -> None:
     write_gradle_config()
     write_android_sources()
     write_dart_sources()
-    print("\n[DONE] Projekt DNS Locker v1.0.6 je pripravený.")
+    print("\n[DONE] Projekt DNS Locker v1.0.7 je pripravený.")
 
 
 if __name__ == "__main__":
